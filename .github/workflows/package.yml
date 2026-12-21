@@ -1,0 +1,70 @@
+name: Package
+
+on:
+  push:
+    tags: 
+      - "js/[0-9]*.[0-9]*.[0-9]*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    name: Build ${{ matrix.presets }} & publish to GitHub Packages
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: 
+          - windows-latest
+        presets:
+          - totp-release-x86
+          - totp-release-x64
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node 24 (registry GitHub Packages)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://npm.pkg.github.com"
+          scope: "@zuudevs"
+
+      - name: Setup toolchain
+        uses: ./.github/actions/setup-toolchains
+
+      - name: Configure totp
+        shell: pwsh
+        run: cmake --preset ${{ matrix.presets }}
+
+      - name: Build wasm64 core
+        shell: pwsh
+        run: cmake --build build/${{ matrix.presets }}
+
+      - name: Verify artifact
+        shell: pwsh
+        working-directory: libs/totp/bindings/js
+        run: |
+          $wasmPath = "wasm/totp.wasm"
+          if (-not (Test-Path -LiteralPath $wasmPath -PathType Leaf)) {
+            throw "Missing artifact: $wasmPath"
+          }
+          $size = (Get-Item -LiteralPath $wasmPath).Length
+          Write-Host "artifact size: $size bytes"
+          Get-FileHash -LiteralPath $wasmPath -Algorithm SHA256 | Format-List
+
+      - name: Smoke test the public API
+        shell: pwsh
+        working-directory: libs/totp/bindings/js
+        run: node "tests/totp.test.js"
+
+      - name: Publish to GitHub Packages
+        shell: pwsh
+        working-directory: bindings/js
+        run: npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.PUBLISH_PACKAGE_TOKEN }}

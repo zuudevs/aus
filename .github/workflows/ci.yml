@@ -1,0 +1,90 @@
+name: C++ Build
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  build-and-test:
+    name: Build & Test (${{ matrix.os }} / ${{ matrix.preset }})
+    runs-on: ${{ matrix.os }}
+    
+    strategy:
+      fail-fast: false
+      matrix:
+        os: 
+          - windows-latest
+
+        preset: 
+          - totp-debug-x64
+          - totp-release-x64
+          - windows-debug-x64
+          - windows-release-x64
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+
+      - name: Set up toolchain
+        uses: ./.github/actions/setup-toolchains
+
+      - name: Setup Clang
+        shell: pwsh
+        run: |
+          choco install llvm --version=23.1.2 --yes --no-progress --force
+          clang-format --version
+
+      - name: Configure Preset
+        shell: pwsh
+        run: cmake --preset ${{ matrix.preset }}
+
+      - name: Build
+        run: cmake --build build/${{ matrix.preset }}
+
+  tidy:
+    name: tidy
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup toolchain
+        uses: ./.github/actions/setup-toolchains
+
+      - name: Configure CMake
+        run: cmake --preset reach-debug-x64
+
+      - name: Build compile database
+        run: cmake --build build/reach-debug-x64
+
+      - name: Run clang-tidy
+        run: cmake --build build/reach-debug-x64 --target tidy
+
+  format:
+    name: Format
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+
+      - name: Setup Clang
+        shell: pwsh
+        run: |
+          choco install llvm --version=23.1.2 --yes --no-progress --force
+          clang-format --version
+
+      - name: Check Formatting
+        shell: pwsh
+        run: |
+          $files = @(
+            Get-ChildItem -Path app,tests,benchmarks -Recurse -File |
+              Where-Object { $_.Extension -in ".cpp", ".hpp" }
+          )
+          if ($files.Count -eq 0) {
+            throw "No C++ files were found for formatting validation."
+          }
+          & clang-format --dry-run --Werror $files.FullName
