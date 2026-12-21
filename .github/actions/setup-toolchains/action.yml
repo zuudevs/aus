@@ -18,7 +18,7 @@ inputs:
     default: 2026.10.16
 
 runs:
-  using-composite:
+  using: composite
   steps:
     - name: Setup CMake
       shell: pwsh
@@ -42,7 +42,7 @@ runs:
         Remove-Item -Force $zipPath
         Add-Content -Path $env:GITHUB_PATH -Value $destPath
 
-    - name: Setup VCPKG
+    - name: Setup vcpkg
       shell: pwsh
       run: |
         $zipPath = Join-Path "${{ runner.temp }}" "vcpkg.zip"
@@ -63,9 +63,3 @@ runs:
       uses: actions/setup-python@v5
       with:
         python-version: "3.12"
-
-    - name: Install Python dependencies
-      shell: bash
-      run: |
-        python -m pip install pip --upgrade
-        pip install -r requirements.txt
