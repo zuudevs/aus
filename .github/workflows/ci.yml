@@ -103,4 +103,4 @@ jobs:
           if ($files.Count -eq 0) {
             throw "No C++ files were found for formatting validation."
           }
-          & clang-format --dry-run --Werror $files.FullName
+          & clang-format --style=.clang-format --dry-run --Werror $files.FullName

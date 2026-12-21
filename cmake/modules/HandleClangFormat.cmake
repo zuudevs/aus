@@ -8,13 +8,15 @@ if(CLANG_FORMAT_EXE)
 
     if(FORMAT_FILES)
         add_custom_target(format_check
-            COMMAND ${CLANG_FORMAT_EXE} --dry-run --Werror ${FORMAT_FILES}
+            COMMAND ${CLANG_FORMAT_EXE} "--style=${CMAKE_SOURCE_DIR}/.clang-format --dry-run --Werror ${FORMAT_FILES}"
             COMMENT "Checking code formatting with clang-format"
+			VERBATIM
         )
 
         add_custom_target(format
-            COMMAND ${CLANG_FORMAT_EXE} -i ${FORMAT_FILES}
+            COMMAND ${CLANG_FORMAT_EXE} "--style=${CMAKE_SOURCE_DIR}/.clang-format -i ${FORMAT_FILES}"
             COMMENT "Formatting code with clang-format"
+			VERBATIM
         )
     endif()
 endif()
