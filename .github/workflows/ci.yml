@@ -56,13 +56,13 @@ jobs:
         uses: ./.github/actions/setup-toolchains
 
       - name: Configure CMake
-        run: cmake --preset reach-debug-x64
+        run: cmake --preset totp-debug-x64
 
       - name: Build compile database
-        run: cmake --build build/reach-debug-x64
+        run: cmake --build build/totp-debug-x64
 
       - name: Run clang-tidy
-        run: cmake --build build/reach-debug-x64 --target tidy
+        run: cmake --build build/totp-debug-x64 --target tidy
     
   lint:
     name: lint
@@ -97,7 +97,7 @@ jobs:
         shell: pwsh
         run: |
           $files = @(
-            Get-ChildItem -Path app,tests,benchmarks -Recurse -File |
+            Get-ChildItem -Path libs -Recurse -File |
               Where-Object { $_.Extension -in ".cpp", ".hpp" }
           )
           if ($files.Count -eq 0) {
