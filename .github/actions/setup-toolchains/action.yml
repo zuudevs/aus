@@ -26,7 +26,7 @@ runs:
         $zipPath = Join-Path "${{ runner.temp }}" "cmake.zip"
         curl.exe -Lf -o $zipPath `
           "https://github.com/Kitware/CMake/releases/download/v${{ inputs.cmake-version }}/cmake-${{ inputs.cmake-version }}-windows-x86_64.zip"
-        Expand-Archive -LiteralPath $zipPath -DestinationPath $destPath -Force
+        Expand-Archive -LiteralPath $zipPath -DestinationPath ${{ github.workspace }} -Force
         Remove-Item -Force $zipPath
         Add-Content -Path $env:GITHUB_PATH -Value "cmake"
 
