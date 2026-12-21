@@ -1,0 +1,18 @@
+{
+  "name": "@zuudevs/totp",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/totp.d.ts",
+      "import": "./src/totp.js"
+    }
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "test": "node --test tests/totp.test.js",
+    "bench": "node tests/bench.js"
+  }
+}

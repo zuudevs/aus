@@ -12,6 +12,10 @@ find_package(Git REQUIRED)
 include("${CMAKE_SOURCE_DIR}/cmake/modules/HandleClangTidy.cmake")
 include("${CMAKE_SOURCE_DIR}/cmake/modules/HandleClangFormat.cmake")
 
+if(TOTP_BUILD)
+	add_subdirectory("${CMAKE_SOURCE_DIR}/libs/totp")
+endif()
+
 message("")
 message(STATUS "Project Name     : ${CMAKE_PROJECT_NAME}")
 message(STATUS "Build Type       : ${CMAKE_BUILD_TYPE}")
