@@ -68,10 +68,10 @@ fix or written waiver.
 
 | ID | Area | Requirement | Verification | Status |
 | --- | --- | --- | --- | --- |
-| BAK-01 | Backup | Export produces an encrypted backup file containing all vault data and accounts, protected by a user-supplied backup password with confirmation | Export tests; inspect backup bytes for plaintext secret/issuer/label absence | Not started |
-| BAK-02 | Backup | Import with the correct password restores all accounts and settings identically; wrong password or tampered backup is rejected without modifying the current vault | Round-trip and negative tests; UI error checks | Not started |
-| BAK-03 | Backup | Backup container is versioned, uses a unique random salt and nonce per export, and authenticates header + ciphertext | Export format tests; two-export uniqueness test; tamper tests | Not started |
-| BAK-04 | Backup | Backup round-trip preserves algorithm, digits, period, issuer, label, and secrets for all supported combinations, including Unicode labels | Automated property/table tests | Not started |
+| BAK-01 | Backup | Export produces an encrypted backup file containing all vault data and accounts, protected by a user-supplied backup password with confirmation | Export tests; inspect backup bytes for plaintext secret/issuer/label absence | Implemented; remote CI and UI pending |
+| BAK-02 | Backup | Import with the correct password restores all accounts and settings identically; wrong password or tampered backup is rejected without modifying the current vault | Round-trip and negative tests; UI error checks | Implemented; remote CI and UI pending |
+| BAK-03 | Backup | Backup container is versioned, uses a unique random salt and nonce per export, and authenticates header + ciphertext | Export format tests; two-export uniqueness test; tamper tests | Implemented; remote CI and UI pending |
+| BAK-04 | Backup | Backup round-trip preserves algorithm, digits, period, issuer, label, and secrets for all supported combinations, including Unicode labels | Automated property/table tests | Implemented; remote CI and UI pending |
 
 ### Desktop UX
 

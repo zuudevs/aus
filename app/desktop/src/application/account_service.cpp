@@ -3,6 +3,8 @@
 #include <aus/desktop/application/base32.hpp>
 #include <aus/desktop/domain/vault_data.hpp>
 
+#include "vault_validation.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -19,9 +21,6 @@ namespace aus::desktop::application {
 
 namespace {
 
-constexpr std::size_t kMaxTextBytes   = 4096;
-constexpr std::uint32_t kMinDigits    = 6;
-constexpr std::uint32_t kMaxDigits    = 8;
 constexpr std::size_t kAccountIdBytes = 16;
 constexpr std::size_t kMaxIdAttempts  = 8;
 
@@ -36,120 +35,6 @@ VaultError locked_error() {
 bool is_ascii_whitespace(unsigned char character) noexcept {
     return character == ' ' || character == '\t' || character == '\r' ||
            character == '\n' || character == '\v' || character == '\f';
-}
-
-bool is_valid_utf8(std::string_view text) noexcept {
-    std::size_t index = 0;
-    while (index < text.size()) {
-        const auto first = static_cast<unsigned char>(text[index]);
-        if (first <= 0x7FU) {
-            ++index;
-            continue;
-        }
-
-        std::size_t extra_bytes  = 0;
-        std::uint32_t code_point = 0;
-        if ((first & 0xE0U) == 0xC0U) {
-            extra_bytes = 1;
-            code_point  = first & 0x1FU;
-        } else if ((first & 0xF0U) == 0xE0U) {
-            extra_bytes = 2;
-            code_point  = first & 0x0FU;
-        } else if ((first & 0xF8U) == 0xF0U) {
-            extra_bytes = 3;
-            code_point  = first & 0x07U;
-        } else {
-            return false;
-        }
-
-        if (index + extra_bytes >= text.size()) {
-            return false;
-        }
-        for (std::size_t offset = 1; offset <= extra_bytes; ++offset) {
-            const auto continuation =
-                static_cast<unsigned char>(text[index + offset]);
-            if ((continuation & 0xC0U) != 0x80U) {
-                return false;
-            }
-            code_point = (code_point << 6U) | (continuation & 0x3FU);
-        }
-
-        if ((extra_bytes == 1 && code_point < 0x80U) ||
-            (extra_bytes == 2 && code_point < 0x800U) ||
-            (extra_bytes == 3 && code_point < 0x10000U) ||
-            code_point > 0x10FFFFU ||
-            (code_point >= 0xD800U && code_point <= 0xDFFFU)) {
-            return false;
-        }
-        index += extra_bytes + 1U;
-    }
-    return true;
-}
-
-VaultResult<void>
-validate_account_text(const char *field_name, const std::string &value) {
-    if (value.empty()) {
-        return std::unexpected(make_error(
-            VaultErrorCode::InvalidAccountField,
-            std::string(field_name) + " is required."
-        ));
-    }
-    if (value.size() > kMaxTextBytes) {
-        return std::unexpected(make_error(
-            VaultErrorCode::InvalidAccountField,
-            std::string(field_name) + " is too long (maximum " +
-                std::to_string(kMaxTextBytes) + " bytes)."
-        ));
-    }
-    bool only_whitespace = true;
-    for (const char raw_character : value) {
-        const auto character = static_cast<unsigned char>(raw_character);
-        if (character < 0x20U || character == 0x7FU) {
-            return std::unexpected(make_error(
-                VaultErrorCode::InvalidAccountField,
-                std::string(field_name) +
-                    " must not contain control characters."
-            ));
-        }
-        if (!is_ascii_whitespace(character)) {
-            only_whitespace = false;
-        }
-    }
-    if (only_whitespace) {
-        return std::unexpected(make_error(
-            VaultErrorCode::InvalidAccountField,
-            std::string(field_name) + " must not be blank."
-        ));
-    }
-    if (!is_valid_utf8(value)) {
-        return std::unexpected(make_error(
-            VaultErrorCode::InvalidAccountField,
-            std::string(field_name) + " must be valid UTF-8 text."
-        ));
-    }
-    return {};
-}
-
-VaultResult<void> validate_settings(const domain::TotpSettings &settings) {
-    if (!domain::is_valid_algorithm(settings.algorithm)) {
-        return std::unexpected(make_error(
-            VaultErrorCode::InvalidAccountField,
-            "Unsupported TOTP algorithm. Use SHA-1, SHA-256, or SHA-512."
-        ));
-    }
-    if (settings.digits < kMinDigits || settings.digits > kMaxDigits) {
-        return std::unexpected(make_error(
-            VaultErrorCode::InvalidAccountField,
-            "Digits must be between 6 and 8."
-        ));
-    }
-    if (settings.period_seconds == 0) {
-        return std::unexpected(make_error(
-            VaultErrorCode::InvalidAccountField,
-            "Period must be at least 1 second."
-        ));
-    }
-    return {};
 }
 
 VaultError base32_error(const Base32Error &error) {
@@ -251,15 +136,15 @@ AccountService::add_account(const AccountInput &input) {
         return std::unexpected(locked_error());
     }
 
-    auto issuer_check = validate_account_text("Issuer", input.issuer);
+    auto issuer_check = detail::validate_account_text("Issuer", input.issuer);
     if (!issuer_check) {
         return std::unexpected(issuer_check.error());
     }
-    auto label_check = validate_account_text("Label", input.label);
+    auto label_check = detail::validate_account_text("Label", input.label);
     if (!label_check) {
         return std::unexpected(label_check.error());
     }
-    auto settings_check = validate_settings(input.settings);
+    auto settings_check = detail::validate_totp_settings(input.settings);
     if (!settings_check) {
         return std::unexpected(settings_check.error());
     }
@@ -317,15 +202,15 @@ VaultResult<void> AccountService::update_account(
         ));
     }
 
-    auto issuer_check = validate_account_text("Issuer", update.issuer);
+    auto issuer_check = detail::validate_account_text("Issuer", update.issuer);
     if (!issuer_check) {
         return std::unexpected(issuer_check.error());
     }
-    auto label_check = validate_account_text("Label", update.label);
+    auto label_check = detail::validate_account_text("Label", update.label);
     if (!label_check) {
         return std::unexpected(label_check.error());
     }
-    auto settings_check = validate_settings(update.settings);
+    auto settings_check = detail::validate_totp_settings(update.settings);
     if (!settings_check) {
         return std::unexpected(settings_check.error());
     }
