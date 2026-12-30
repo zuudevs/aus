@@ -30,14 +30,16 @@ CMakeLists.txt (options: AUS_BUILD_TOTP, AUS_DESKTOP_BUILD, AUS_BUILD_TESTS)
 - On native targets, `TOTP` is a shared library with `SOVERSION` set from
   `libs/totp/ABI_VERSION`, and installs `totp.hpp`, `totp/version.hpp`, and the
   library binary.
-- `app/desktop` requires `AUS_BUILD_TOTP=ON`. It links `TOTP` and SDL3,
-  SDL3_ttf, and SDL3_image (from vcpkg).
+- `app/desktop` requires `AUS_BUILD_TOTP=ON`. `aus_desktop_core` links `TOTP`,
+  `libsodium` (Argon2id, XChaCha20-Poly1305, random bytes, zeroization), and
+  `yyjson` (vault payload JSON). `aus_desktop_ui` links SDL3, SDL3_ttf, and
+  SDL3_image (from vcpkg).
 
 ## Desktop clean architecture
 
 | Target | Source | Responsibility | Depends on |
 | --- | --- | --- | --- |
-| `aus_desktop_core` | `src/domain/`, `src/application/` (headers in `include/aus/desktop/`) | Domain types (`TotpAccount`, `TotpSettings`, `TotpAlgorithm`) and use cases (`generate_totp`) | TOTP C ABI only |
+| `aus_desktop_core` | `src/domain/`, `src/application/` (headers in `include/aus/desktop/`) | Domain types (`TotpAccount`, `TotpSettings`, `TotpAlgorithm`, `SecureBytes`, `VaultData`) and use cases (`generate_totp`, vault crypto/codec/store/service) | TOTP C ABI, `libsodium`, `yyjson` |
 | `aus_desktop_ui` | `src/ui/` | SDL3 platform/window adaptor, rendering, themes, asset loading | `aus_desktop_core`, SDL3, generated `vars/*` headers |
 | `Aus` | `src/main.cpp` | Composition root; calls `aus::desktop::ui::run()` | `aus_desktop_ui` |
 
@@ -49,6 +51,30 @@ headless harnesses) can link `aus_desktop_core` directly.
 `app/desktop/experimental/` holds older, incomplete prototypes and is not
 compiled or installed. `app/web/`, `app/mobile/`, and `packages/` are reserved
 for later platform targets and internal TypeScript packages.
+
+## Encrypted vault core
+
+The vault is a versioned encrypted container documented in
+[ADR 0002](adr/0002-encrypted-vault-container.md). `aus_desktop_core` is split
+into:
+
+- `domain/secure_bytes.*`: move-only byte buffer that wipes its storage with
+  `sodium_memzero`; `TotpAccount::secret` and derived keys use it.
+- `application/vault_crypto.*`: Argon2id13 key derivation with bounded header
+  parameters, XChaCha20-Poly1305 sealing/opening, AAD over the 76-byte container
+  header, and a fresh nonce per seal.
+- `application/vault_codec.*`: versioned JSON payload serialization and
+  parsing through `yyjson` with a zeroing allocator and structural limits.
+- `application/file_vault_store.*`: file I/O, 64 MiB size cap, and atomic
+  temp-file replacement with an injectable failure point for tests.
+- `application/vault_service.*`: `Empty` / `Locked` / `Unlocked` state machine,
+  master-password create/unlock, save, manual lock, and injectable-clock
+  inactivity auto-lock.
+
+Tests in `app/desktop/tests/vault_tests.cpp` (CTest `desktop.vault`) cover
+container round-trips, wrong passwords, header/ciphertext tampering,
+truncation, future versions, KDF bounds, atomic-write failures, unique salts
+and nonces, codec validation, and auto-lock behavior.
 
 ## Code generation pipeline
 
@@ -109,6 +135,7 @@ for the full policy.
 | TOTP C++ | `libs/totp/tests/totp_test.cpp` | CTest `totp.native` |
 | TOTP JavaScript | `libs/totp/bindings/js/tests/` | `node --test` (RFC 4226/6238/4648 vectors, differential tests, version lock) |
 | Desktop core | `app/desktop/tests/core_tests.cpp` | CTest `desktop.core` |
+| Desktop vault | `app/desktop/tests/vault_tests.cpp` | CTest `desktop.vault` |
 | Tooling | `tools/*/tests/` | `python -m unittest discover -s tools -t . -p "test_*.py"` |
 | Formatting / static analysis | `format_check` and `tidy` targets | clang-format, clang-tidy |
 

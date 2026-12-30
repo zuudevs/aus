@@ -77,6 +77,7 @@ the build.
 - [Architecture](docs/architecture.md)
 - [Versioning](docs/versioning.md)
 - [ADR 0001: local-first vault model](docs/adr/0001-local-first.md)
+- [ADR 0002: encrypted vault container and storage model](docs/adr/0002-encrypted-vault-container.md)
 - [Release acceptance matrix](docs/release/acceptance-matrix.md)
 - [Severity and release gates](docs/release/severity-and-gates.md)
 - [Release checklist](docs/release/checklist.md)
