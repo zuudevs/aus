@@ -33,6 +33,10 @@ SecureBytes &SecureBytes::operator=(SecureBytes &&other) noexcept {
     return *this;
 }
 
+SecureBytes SecureBytes::clone() const {
+    return SecureBytes(bytes());
+}
+
 void SecureBytes::assign(std::span<const std::uint8_t> bytes) {
     if (bytes.empty()) {
         clear();

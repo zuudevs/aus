@@ -18,6 +18,9 @@ enum class VaultErrorCode : std::uint8_t {
     SerializationError,
     CryptoFailure,
     Locked,
+    AccountNotFound,
+    InvalidBase32,
+    InvalidAccountField,
 };
 
 struct VaultError {

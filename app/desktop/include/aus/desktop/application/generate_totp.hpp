@@ -16,7 +16,6 @@ enum class TotpStatus : std::uint8_t {
 
 struct TotpCode {
     std::string otp;
-    std::string base32;
     TotpStatus status{TotpStatus::InvalidParameter};
 
     [[nodiscard]] bool ok() const noexcept { return status == TotpStatus::Ok; }

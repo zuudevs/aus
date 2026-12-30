@@ -18,4 +18,9 @@ struct VaultData {
     VaultSettings settings{};
 };
 
+/// Explicit deep copies for transactional updates; each secret is duplicated
+/// into a new SecureBytes buffer and wiped with its owner.
+[[nodiscard]] TotpAccount clone_account(const TotpAccount &account);
+[[nodiscard]] VaultData clone_vault_data(const VaultData &data);
+
 } // namespace aus::desktop::domain
