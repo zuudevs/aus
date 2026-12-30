@@ -19,6 +19,7 @@ AlignTrailingComments:
   OverEmptyLines: 2
 
 AllowShortFunctionsOnASingleLine:
+  Empty: true
   Inline: true
   Other: false
 

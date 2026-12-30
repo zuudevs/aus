@@ -4,3 +4,14 @@ build/
 dist/
 
 compile_commands.json
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Node
+node_modules/
+
+# Local vcpkg binary cache (CI uses the same path)
+.vcpkg-cache/

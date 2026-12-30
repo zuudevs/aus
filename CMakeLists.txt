@@ -1,26 +1,42 @@
 cmake_minimum_required(VERSION 4.4.4)
+
 project(
 	aus
-	VERSION 0.1.0
 	HOMEPAGE_URL https://github.com/zuudevs/aus
 	LANGUAGES CXX
 )
 
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
-find_package(Git REQUIRED)
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake/modules")
 
-include("${CMAKE_SOURCE_DIR}/cmake/modules/HandleClangTidy.cmake")
-include("${CMAKE_SOURCE_DIR}/cmake/modules/HandleClangFormat.cmake")
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
-if(TOTP_BUILD)
+include(AusOptions)
+
+if(AUS_BUILD_TESTS)
+	enable_testing()
+endif()
+
+include(HandleClangTidy)
+include(HandleClangFormat)
+
+if(AUS_BUILD_TOTP)
 	add_subdirectory("${CMAKE_SOURCE_DIR}/libs/totp")
 endif()
 
+if(AUS_DESKTOP_BUILD)
+	if(NOT AUS_BUILD_TOTP)
+		message(FATAL_ERROR "AUS_DESKTOP_BUILD requires AUS_BUILD_TOTP=ON.")
+	endif()
+	add_subdirectory("${CMAKE_SOURCE_DIR}/app/desktop")
+endif()
+
 message("")
-message(STATUS "Project Name     : ${CMAKE_PROJECT_NAME}")
-message(STATUS "Build Type       : ${CMAKE_BUILD_TYPE}")
-message(STATUS "Build Tool       : ${CMAKE_GENERATOR}")
-message(STATUS "C++ Compiler     : ${CMAKE_CXX_COMPILER}")
-message(STATUS "System Processor : ${CMAKE_SYSTEM_PROCESSOR}")
-message(STATUS "Git commit hash  : ${GIT_COMMIT_HASH}")
+message(STATUS "Project      : ${CMAKE_PROJECT_NAME}")
+message(STATUS "Build type   : ${CMAKE_BUILD_TYPE}")
+message(STATUS "Generator    : ${CMAKE_GENERATOR}")
+message(STATUS "C++ compiler : ${CMAKE_CXX_COMPILER}")
+message(STATUS "Processor    : ${CMAKE_SYSTEM_PROCESSOR}")
+message(STATUS "Tests        : ${AUS_BUILD_TESTS}")
 message("")
