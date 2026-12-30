@@ -71,7 +71,8 @@ bool DrawList::add_text(
     Rect dest,
     vars::TextStyleId text_style,
     std::string_view text,
-    Color color
+    Color color,
+    TextAlign align
 ) {
     DrawCommand command{};
     command.kind       = DrawCommandKind::Text;
@@ -79,6 +80,7 @@ bool DrawList::add_text(
     command.color      = color;
     command.text_style = text_style;
     command.text       = text;
+    command.text_align = align;
     return add(command);
 }
 

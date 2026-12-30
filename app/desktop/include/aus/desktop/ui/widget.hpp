@@ -273,25 +273,45 @@ public:
     Vec2 measure(const LayoutConstraints &constraints) override {
         float max_width    = 0.0F;
         float total_height = 0.0F;
+        const float available_width =
+            constraints.max_width >= 0.0F
+                ? constraints.max_width - 2.0F * padding_
+                : -1.0F;
+        const float available_height =
+            constraints.max_height >= 0.0F
+                ? constraints.max_height - 2.0F * padding_
+                : -1.0F;
         for (std::size_t index = 0; index < child_count_; ++index) {
-            const Vec2 child_size  = children_[index]->measure(constraints);
-            max_width              = std::max(max_width, child_size.x);
-            total_height          += child_size.y;
+            const Vec2 child_size = children_[index]->measure(
+                LayoutConstraints{available_width, available_height}
+            );
+            max_width     = std::max(max_width, child_size.x);
+            total_height += child_size.y;
         }
-        return clamp_size(Vec2{max_width, total_height}, constraints);
+        if (child_count_ > 1) {
+            total_height += gap_ * static_cast<float>(child_count_ - 1);
+        }
+        return clamp_size(
+            Vec2{max_width + 2.0F * padding_, total_height + 2.0F * padding_},
+            constraints
+        );
     }
 
     void arrange(Rect bounds) override {
-        bounds_        = bounds;
-        float cursor_y = bounds.y;
+        bounds_                    = bounds;
+        const float content_x      = bounds.x + padding_;
+        const float content_width  = bounds.width - 2.0F * padding_;
+        const float content_height = bounds.height - 2.0F * padding_;
+        float cursor_y             = bounds.y + padding_;
         for (std::size_t index = 0; index < child_count_; ++index) {
-            Widget *child = children_[index];
-            const Vec2 child_size =
-                child->measure(LayoutConstraints{bounds.width, bounds.height});
-            child->arrange(
-                Rect{bounds.x, cursor_y, bounds.width, child_size.y}
+            Widget *child         = children_[index];
+            const Vec2 child_size = child->measure(
+                LayoutConstraints{content_width, content_height}
             );
-            cursor_y += child_size.y;
+            child->arrange(
+                Rect{content_x, cursor_y, content_width, child_size.y}
+            );
+            cursor_y += child_size.y + gap_;
         }
     }
 
@@ -323,9 +343,19 @@ public:
         return child_count_;
     }
 
+    /// Vertical space inserted between consecutive children.
+    void set_gap(float gap) noexcept { gap_ = gap; }
+    [[nodiscard]] float gap() const noexcept { return gap_; }
+
+    /// Uniform inset between the container edge and its children.
+    void set_padding(float padding) noexcept { padding_ = padding; }
+    [[nodiscard]] float padding() const noexcept { return padding_; }
+
 private:
     Widget *children_[kMaxChildren]{};
     std::size_t child_count_ = 0;
+    float gap_               = 0.0F;
+    float padding_           = 0.0F;
 };
 
 } // namespace aus::desktop::ui

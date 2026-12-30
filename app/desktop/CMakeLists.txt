@@ -149,10 +149,14 @@ target_link_libraries(aus_desktop_core
 )
 
 add_library(aus_desktop_ui STATIC
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/app_model.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/application.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/draw_list.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/input.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/resources.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/sdl_renderer.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/theme.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/widgets.cpp"
 )
 
 add_dependencies(aus_desktop_ui aus_desktop_codegen)
@@ -266,6 +270,16 @@ if(AUS_BUILD_TESTS)
 	aus_desktop_enable_warnings(aus_desktop_ui_core_tests)
 	aus_desktop_copy_runtime_dlls(aus_desktop_ui_core_tests)
 	add_test(NAME desktop.ui COMMAND aus_desktop_ui_core_tests)
+
+	# Headless tests for the 7a UI layer (theme, TextField, AppModel vault
+	# flow). Like desktop.ui, this links aus_desktop_ui but stays SDL-free.
+	add_executable(aus_desktop_ui_app_tests
+		"${CMAKE_CURRENT_SOURCE_DIR}/tests/ui_app_tests.cpp"
+	)
+	target_link_libraries(aus_desktop_ui_app_tests PRIVATE aus_desktop_ui)
+	aus_desktop_enable_warnings(aus_desktop_ui_app_tests)
+	aus_desktop_copy_runtime_dlls(aus_desktop_ui_app_tests)
+	add_test(NAME desktop.ui.app COMMAND aus_desktop_ui_app_tests)
 endif()
 
 message(STATUS "Desktop version: ${AUS_DESKTOP_VERSION}")
