@@ -88,6 +88,12 @@ class AtlasGenerateTests(unittest.TestCase):
             self.assertIn("static_cast<unsigned char>(MaterialId::Size)", header_text)
             self.assertRegex(header_text, r"-?\d+\.\dF")
 
+            # The header must stay free of renderer/windowing dependencies so
+            # the SDL-independent UI layer can include it.
+            self.assertIn("struct SrcRect", header_text)
+            self.assertIn("inline constexpr SrcRect kMaterialSrcRect[]", header_text)
+            self.assertNotIn("SDL", header_text)
+
             svg_root = ET.fromstring(svg_path.read_text(encoding="utf-8"))
             self.assertEqual(svg_root.tag.split("}", 1)[-1], "svg")
             self.assertGreater(int(svg_root.get("width", "0")), 0)

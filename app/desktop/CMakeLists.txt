@@ -150,14 +150,20 @@ target_link_libraries(aus_desktop_core
 
 add_library(aus_desktop_ui STATIC
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/application.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/draw_list.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/input.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/resources.cpp"
 )
 
 add_dependencies(aus_desktop_ui aus_desktop_codegen)
 
+# The generated vars/* headers (palette, typography, atlas, ...) are part of the
+# public UI vocabulary: draw commands reference MaterialId / TextStyleId handles,
+# so consumers of this target must be able to resolve them. They are renderer
+# independent, so exposing them publicly does not leak SDL.
 target_include_directories(aus_desktop_ui
 	PUBLIC
 		"$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
-	PRIVATE
 		"${AUS_GENERATED_INCLUDE_DIR}"
 )
 
@@ -248,6 +254,18 @@ if(AUS_BUILD_TESTS)
 	aus_desktop_enable_warnings(aus_desktop_backup_tests)
 	aus_desktop_copy_runtime_dlls(aus_desktop_backup_tests)
 	add_test(NAME desktop.backup COMMAND aus_desktop_backup_tests)
+
+	# The UI foundation is renderer independent: this test links aus_desktop_ui
+	# but includes only the SDL-free headers, and SDL3 include directories are
+	# private to aus_desktop_ui, so any SDL leakage into the widget layer would
+	# break this target's compilation.
+	add_executable(aus_desktop_ui_core_tests
+		"${CMAKE_CURRENT_SOURCE_DIR}/tests/ui_core_tests.cpp"
+	)
+	target_link_libraries(aus_desktop_ui_core_tests PRIVATE aus_desktop_ui)
+	aus_desktop_enable_warnings(aus_desktop_ui_core_tests)
+	aus_desktop_copy_runtime_dlls(aus_desktop_ui_core_tests)
+	add_test(NAME desktop.ui COMMAND aus_desktop_ui_core_tests)
 endif()
 
 message(STATUS "Desktop version: ${AUS_DESKTOP_VERSION}")

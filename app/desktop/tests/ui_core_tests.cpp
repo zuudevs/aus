@@ -1,0 +1,669 @@
+// Tests for the SDL-independent UI foundation: widget contract, interaction
+// states and skins, arenas, draw list + batching, the input router, and the
+// bounded text cache. This target links aus_desktop_ui but includes only the
+// renderer-independent headers, so it also guards against SDL leaking into the
+// widget layer.
+
+#include <aus/desktop/ui/arenas.hpp>
+#include <aus/desktop/ui/draw_list.hpp>
+#include <aus/desktop/ui/geometry.hpp>
+#include <aus/desktop/ui/input.hpp>
+#include <aus/desktop/ui/resources.hpp>
+#include <aus/desktop/ui/skins.hpp>
+#include <aus/desktop/ui/widget.hpp>
+
+#include <cstdio>
+#include <string>
+#include <string_view>
+
+// The tests build events and contexts with partial designated initializers for
+// readability, relying on the members' default values for the rest.
+#if defined(__clang__)
+#pragma clang diagnostic ignored "-Wmissing-field-initializers"
+#endif
+
+namespace ui = aus::desktop::ui;
+
+namespace {
+
+int g_failures = 0;
+
+void expect(bool condition, std::string_view message) {
+    if (!condition) {
+        ++g_failures;
+        std::fprintf(
+            stderr,
+            "FAILED: %.*s\n",
+            static_cast<int>(message.size()),
+            message.data()
+        );
+    }
+}
+
+template <typename Expected, typename Actual>
+void expect_eq(
+    const Expected &expected,
+    const Actual &actual,
+    std::string_view message
+) {
+    if (!(expected == actual)) {
+        ++g_failures;
+        std::fprintf(
+            stderr,
+            "FAILED: %.*s\n",
+            static_cast<int>(message.size()),
+            message.data()
+        );
+    }
+}
+
+constexpr ui::Color kRed{255, 0, 0, 255};
+constexpr ui::Color kGreen{0, 255, 0, 255};
+constexpr ui::Color kBlue{0, 0, 255, 255};
+
+// --- InteractionFlags -----------------------------------------------------
+
+void test_interaction_flags() {
+    ui::InteractionFlags flags;
+    expect(!flags.has(ui::InteractionFlag::Hoverable), "empty flags empty");
+
+    flags.set(ui::InteractionFlag::Hoverable);
+    flags.set(ui::InteractionFlag::Pressable);
+    expect(flags.has(ui::InteractionFlag::Hoverable), "hoverable set");
+    expect(flags.has(ui::InteractionFlag::Pressable), "pressable set");
+    expect(!flags.has(ui::InteractionFlag::Draggable), "draggable not set");
+
+    flags.set(ui::InteractionFlag::Pressable, false);
+    expect(!flags.has(ui::InteractionFlag::Pressable), "pressable cleared");
+    expect(flags.has(ui::InteractionFlag::Hoverable), "hoverable retained");
+
+    const auto combined =
+        flags | ui::InteractionFlag::Focusable | ui::InteractionFlag::Draggable;
+    expect(combined.has(ui::InteractionFlag::Focusable), "or adds focusable");
+    expect(combined.has(ui::InteractionFlag::Draggable), "or adds draggable");
+    expect(combined.has(ui::InteractionFlag::Hoverable), "or keeps hoverable");
+
+    const auto masked =
+        combined & ui::InteractionFlags{ui::InteractionFlag::Focusable} |
+        ui::InteractionFlag::Hoverable;
+    expect(masked.has(ui::InteractionFlag::Focusable), "mask keeps focusable");
+    expect(!masked.has(ui::InteractionFlag::Draggable), "mask drops draggable");
+}
+
+// --- StateSkins and FocusRing --------------------------------------------
+
+void test_state_skins() {
+    ui::StateSkins<ui::VisualState> skins;
+
+    ui::Skin normal;
+    normal.background = kRed;
+    ui::Skin hovered;
+    hovered.background = kGreen;
+    skins.set(ui::VisualState::Normal, normal);
+    skins.set(ui::VisualState::Hovered, hovered);
+
+    expect_eq(
+        kRed,
+        skins.resolve(ui::VisualState::Normal).background,
+        "normal skin resolves"
+    );
+    expect_eq(
+        kGreen,
+        skins.resolve(ui::VisualState::Hovered).background,
+        "hovered skin resolves"
+    );
+    // Unset states keep the default-constructed skin (transparent).
+    expect(
+        skins.resolve(ui::VisualState::Pressed).background.alpha == 0,
+        "unset state is transparent"
+    );
+    // The Count sentinel sits past the table, so lookups fall back to the
+    // default state instead of reading out of bounds.
+    expect_eq(
+        kRed,
+        skins.resolve(ui::VisualState::Count).background,
+        "past-the-end state falls back to default"
+    );
+    expect_eq(skins.size(), 5u, "skin table sized by Count");
+
+    // Setting a past-the-end state is ignored, not out-of-bounds.
+    skins.set(ui::VisualState::Count, hovered);
+    expect_eq(
+        kRed,
+        skins.resolve(ui::VisualState::Normal).background,
+        "past-the-end set ignored"
+    );
+}
+
+void test_focus_ring() {
+    ui::FocusRing ring;
+    ring.color   = kBlue;
+    ring.width   = 2.0F;
+    ring.padding = 3.0F;
+
+    const ui::Rect bounds{10.0F, 20.0F, 100.0F, 50.0F};
+    const ui::Rect overlay = ring.overlay_rect(bounds);
+    expect_eq(7.0F, overlay.x, "focus ring x expands by padding");
+    expect_eq(17.0F, overlay.y, "focus ring y expands by padding");
+    expect_eq(106.0F, overlay.width, "focus ring width expands by 2*padding");
+    expect_eq(56.0F, overlay.height, "focus ring height expands by 2*padding");
+
+    ring.width              = 0.0F;
+    const ui::Rect disabled = ring.overlay_rect(bounds);
+    expect(
+        disabled.width == 0.0F && disabled.height == 0.0F,
+        "zero-width focus ring draws nothing"
+    );
+}
+
+// --- Arenas ---------------------------------------------------------------
+
+void test_arena_allocate_and_reset() {
+    ui::BumpArena arena(64);
+    expect_eq(0u, arena.used(), "fresh arena empty");
+    expect_eq(64u, arena.capacity(), "arena capacity");
+
+    void *first = arena.allocate(16, alignof(double));
+    expect(first != nullptr, "first allocate succeeds");
+    expect_eq(16u, arena.used(), "used after first allocate");
+
+    void *second = arena.allocate(16, alignof(double));
+    expect(second != nullptr, "second allocate succeeds");
+    expect(first != second, "allocations are distinct");
+
+    // 64 - 32 = 32 bytes remain; a 48-byte request must fail without moving the
+    // offset.
+    void *overflow = arena.allocate(48, alignof(double));
+    expect(overflow == nullptr, "overflow allocate returns nullptr");
+    expect_eq(32u, arena.used(), "failed allocate does not advance offset");
+
+    arena.reset();
+    expect(arena.empty(), "reset empties arena");
+    void *reused = arena.allocate(16, alignof(double));
+    expect(reused == first, "reset reuses the same memory");
+}
+
+void test_arena_make_widget() {
+    ui::ScreenArena arena(4096);
+    ui::InteractiveWidget *widget = arena.make<ui::InteractiveWidget>();
+    expect(widget != nullptr, "make<InteractiveWidget> succeeds");
+    if (widget == nullptr) {
+        return;
+    }
+    widget->set_id(7);
+    widget->set_flag(ui::InteractionFlag::Pressable);
+    widget->set_preferred_size({120.0F, 40.0F});
+    expect_eq(7u, widget->id(), "widget id stored");
+    expect(widget->has_flag(ui::InteractionFlag::Pressable), "flag stored");
+
+    // Rebuilding the screen resets the arena; the widget is gone and a new one
+    // can be constructed in the same memory.
+    arena.reset();
+    ui::InteractiveWidget *rebuilt = arena.make<ui::InteractiveWidget>();
+    expect(rebuilt != nullptr, "rebuild after reset succeeds");
+    expect_eq(0u, rebuilt->id(), "rebuilt widget starts fresh");
+}
+
+void test_arena_lifetimes() {
+    ui::ResourceArena resources(1024);
+    ui::ScreenArena screen(4096);
+    ui::FrameArena frame(2048);
+
+    // ResourceArena survives screen and frame churn.
+    expect(resources.allocate(32) != nullptr, "resource allocate");
+    expect(screen.allocate(64) != nullptr, "screen allocate");
+    expect(frame.allocate(16) != nullptr, "frame allocate");
+
+    frame.reset();
+    expect(frame.empty(), "frame arena resets per frame");
+    screen.reset();
+    expect(screen.empty(), "screen arena resets on rebuild");
+    expect_eq(32u, resources.used(), "resource arena persists");
+}
+
+// --- DrawList and DrawBatcher --------------------------------------------
+
+void test_draw_list_emission() {
+    ui::FrameArena arena(8192);
+    ui::DrawList list(&arena, 3);
+
+    expect(list.add_solid_rect({0, 0, 10, 10}, kRed, 4.0F), "rect added");
+    expect(
+        list.add_icon({0, 0, 24, 24}, vars::MaterialId::kIconAdd, kGreen),
+        "icon added"
+    );
+    expect(
+        list.add_text({0, 0, 40, 16}, vars::TextStyleId::kBodyMd, "Hi", kBlue),
+        "text added"
+    );
+    expect_eq(3u, list.size(), "three commands emitted");
+
+    const auto commands = list.commands();
+    expect_eq(ui::DrawCommandKind::SolidRect, commands[0].kind, "rect kind");
+    expect_eq(ui::DrawCommandKind::Icon, commands[1].kind, "icon kind");
+    expect_eq(ui::DrawCommandKind::Text, commands[2].kind, "text kind");
+    expect_eq(4.0F, commands[0].corner_radius, "corner radius stored");
+    expect_eq(
+        vars::MaterialId::kIconAdd,
+        commands[1].material,
+        "material stored"
+    );
+    expect_eq(std::string_view("Hi"), commands[2].text, "text stored");
+
+    // The list is full; further commands are dropped, not overflowed.
+    expect(!list.add_solid_rect({0, 0, 1, 1}, kRed), "full list drops command");
+    expect_eq(3u, list.size(), "size unchanged after drop");
+
+    list.reset();
+    expect(list.empty(), "reset clears commands");
+    expect(list.add_solid_rect({0, 0, 1, 1}, kRed), "space freed after reset");
+}
+
+void test_draw_batcher() {
+    ui::FrameArena arena(8192);
+    ui::DrawList list(&arena, 16);
+
+    list.add_solid_rect({0, 0, 10, 10}, kRed, 0.0F);
+    list.add_solid_rect({0, 0, 10, 10}, kRed, 0.0F); // same state: batches
+    list.add_solid_rect({0, 0, 10, 10}, kRed, 5.0F); // different radius: new
+    list.add_icon({0, 0, 8, 8}, vars::MaterialId::kIconClose, kGreen);
+    list.add_icon({0, 0, 8, 8}, vars::MaterialId::kIconClose, kGreen); // same
+
+    ui::DrawBatcher batcher(&arena);
+    const auto batches = batcher.batch(list);
+    expect_eq(3u, batches.size(), "three batches");
+
+    expect_eq(2u, batches[0].commands.size(), "first batch groups two rects");
+    expect_eq(kRed, batches[0].color, "first batch color");
+    expect_eq(0.0F, batches[0].corner_radius, "first batch radius");
+    expect_eq(1u, batches[1].commands.size(), "second batch is one rect");
+    expect_eq(5.0F, batches[1].corner_radius, "second batch radius differs");
+    expect_eq(2u, batches[2].commands.size(), "third batch groups two icons");
+    expect_eq(
+        vars::MaterialId::kIconClose,
+        batches[2].material,
+        "third batch material"
+    );
+
+    // Batched commands still reference the original geometry.
+    expect_eq(10.0F, batches[0].commands[0].dest.width, "batch keeps geometry");
+}
+
+// --- Widget tree ----------------------------------------------------------
+
+void test_container_layout_and_draw() {
+    ui::ScreenArena arena(8192);
+
+    ui::Container *root      = arena.make<ui::Container>();
+    ui::StaticWidget *first  = arena.make<ui::StaticWidget>();
+    ui::StaticWidget *second = arena.make<ui::StaticWidget>();
+    expect(
+        root != nullptr && first != nullptr && second != nullptr,
+        "widgets allocated"
+    );
+    if (root == nullptr || first == nullptr || second == nullptr) {
+        return;
+    }
+
+    first->set_preferred_size({100.0F, 30.0F});
+    first->set_background(kRed);
+    second->set_preferred_size({100.0F, 20.0F});
+    root->add_child(first);
+    root->add_child(second);
+    expect_eq(2u, root->child_count(), "container holds two children");
+
+    const ui::Vec2 measured = root->measure({-1.0F, -1.0F});
+    expect_eq(100.0F, measured.x, "container width is widest child");
+    expect_eq(50.0F, measured.y, "container height stacks children");
+
+    root->arrange({0.0F, 0.0F, 100.0F, 50.0F});
+    expect_eq(30.0F, first->bounds().height, "first child height");
+    expect_eq(0.0F, first->bounds().y, "first child at top");
+    expect_eq(30.0F, second->bounds().y, "second child below first");
+    expect_eq(20.0F, second->bounds().height, "second child height");
+
+    ui::FrameArena frame(4096);
+    ui::DrawList list(&frame, 8);
+    root->draw(ui::DrawContext{.draw_list = &list});
+    // Only the first child has a visible background.
+    expect_eq(1u, list.size(), "container draws child backgrounds");
+}
+
+void test_interactive_widget_skin_draw() {
+    ui::ScreenArena arena(4096);
+    ui::InteractiveWidget *widget = arena.make<ui::InteractiveWidget>();
+    expect(widget != nullptr, "interactive widget allocated");
+    if (widget == nullptr) {
+        return;
+    }
+
+    ui::Skin hovered;
+    hovered.background    = kGreen;
+    hovered.corner_radius = 8.0F;
+    widget->skins().set(ui::VisualState::Hovered, hovered);
+    widget->set_state(ui::VisualState::Hovered);
+    widget->arrange({0.0F, 0.0F, 80.0F, 32.0F});
+
+    ui::FrameArena frame(4096);
+    ui::DrawList list(&frame, 4);
+    widget->draw(ui::DrawContext{.draw_list = &list});
+    expect_eq(1u, list.size(), "widget draws its skin");
+    if (list.size() == 1) {
+        const ui::DrawCommand &command = list.commands()[0];
+        expect_eq(kGreen, command.color, "hovered skin color drawn");
+        expect_eq(8.0F, command.corner_radius, "hovered corner radius drawn");
+    }
+
+    // A disabled widget draws the Disabled skin even if state says otherwise.
+    widget->set_enabled(false);
+    list.reset();
+    widget->draw(ui::DrawContext{.draw_list = &list});
+    expect_eq(
+        0u,
+        list.size(),
+        "disabled widget with no disabled skin draws "
+        "nothing"
+    );
+}
+
+// --- InputRouter ----------------------------------------------------------
+
+ui::InteractiveWidget *make_button(
+    ui::ScreenArena &arena,
+    ui::WidgetId id,
+    ui::Rect bounds,
+    ui::InteractionFlags flags
+) {
+    ui::InteractiveWidget *widget = arena.make<ui::InteractiveWidget>();
+    if (widget == nullptr) {
+        return nullptr;
+    }
+    widget->set_id(id);
+    widget->set_flags(flags);
+    widget->set_preferred_size({bounds.width, bounds.height});
+    widget->arrange(bounds);
+    return widget;
+}
+
+void test_input_hover_press_activate() {
+    ui::ScreenArena arena(8192);
+    // Not Focusable here so a press emits only Pressed/Activated; focus and Tab
+    // are covered by test_input_focus_and_tab.
+    ui::InteractiveWidget *button = make_button(
+        arena,
+        1,
+        {0, 0, 100, 50},
+        ui::InteractionFlag::Hoverable | ui::InteractionFlag::Pressable
+    );
+    expect(button != nullptr, "button allocated");
+    if (button == nullptr) {
+        return;
+    }
+
+    ui::InputRouter router(button);
+
+    router.handle(
+        {.kind = ui::InputEvent::Kind::PointerMove, .position = {50, 25}}
+    );
+    expect_eq(1u, router.hovered(), "hover resolves to button");
+    expect_eq(ui::VisualState::Hovered, button->state(), "hover state");
+
+    router.handle(
+        {.kind = ui::InputEvent::Kind::PointerDown, .position = {50, 25}}
+    );
+    expect_eq(1u, router.captured(), "press captures pointer");
+    expect_eq(ui::VisualState::Pressed, button->state(), "pressed state");
+
+    router.handle(
+        {.kind = ui::InputEvent::Kind::PointerUp, .position = {50, 25}}
+    );
+    expect_eq(ui::kNoWidget, router.captured(), "release clears capture");
+    expect_eq(
+        ui::VisualState::Hovered,
+        button->state(),
+        "still hovered after release"
+    );
+
+    // Pressed then Activated were emitted, in order.
+    ui::UiAction action{};
+    expect(router.commands().pop(action), "first action popped");
+    expect_eq(ui::UiActionKind::Pressed, action.kind, "Pressed emitted");
+    expect_eq(1u, action.widget, "Pressed carries widget id");
+    expect(router.commands().pop(action), "second action popped");
+    expect_eq(ui::UiActionKind::Activated, action.kind, "Activated emitted");
+    expect(router.commands().empty(), "queue drained");
+
+    // Moving off the widget clears hover.
+    router.handle(
+        {.kind = ui::InputEvent::Kind::PointerMove, .position = {500, 500}}
+    );
+    expect_eq(ui::kNoWidget, router.hovered(), "hover cleared off-widget");
+    expect_eq(ui::VisualState::Normal, button->state(), "normal off-widget");
+}
+
+void test_input_drag() {
+    ui::ScreenArena arena(8192);
+    ui::InteractiveWidget *handle = make_button(
+        arena,
+        2,
+        {0, 0, 100, 50},
+        ui::InteractionFlag::Pressable | ui::InteractionFlag::Draggable
+    );
+    expect(handle != nullptr, "drag handle allocated");
+    if (handle == nullptr) {
+        return;
+    }
+
+    ui::InputRouter router(handle);
+    router.handle(
+        {.kind = ui::InputEvent::Kind::PointerDown, .position = {10, 25}}
+    );
+    expect_eq(ui::VisualState::Pressed, handle->state(), "pressed before drag");
+
+    ui::UiAction action{};
+    expect(router.commands().pop(action), "pressed action popped");
+    expect_eq(ui::UiActionKind::Pressed, action.kind, "Pressed emitted");
+
+    router.handle(
+        {.kind = ui::InputEvent::Kind::PointerMove, .position = {60, 25}}
+    );
+    expect_eq(ui::VisualState::Dragging, handle->state(), "dragging state");
+    expect(router.commands().pop(action), "drag action popped");
+    expect_eq(ui::UiActionKind::Dragged, action.kind, "Dragged emitted");
+    expect_eq(60.0F, action.position.x, "Dragged carries position");
+
+    // Releasing after a drag does not count as a click.
+    router.handle(
+        {.kind = ui::InputEvent::Kind::PointerUp, .position = {60, 25}}
+    );
+    expect(router.commands().empty(), "no Activated after drag");
+    expect_eq(ui::kNoWidget, router.captured(), "capture cleared after drag");
+}
+
+void test_input_focus_and_tab() {
+    ui::ScreenArena arena(8192);
+    ui::Container *root          = arena.make<ui::Container>();
+    ui::InteractiveWidget *first = make_button(
+        arena,
+        10,
+        {0, 0, 100, 40},
+        ui::InteractionFlag::Focusable | ui::InteractionFlag::Pressable
+    );
+    ui::InteractiveWidget *second = make_button(
+        arena,
+        11,
+        {0, 40, 100, 40},
+        ui::InteractionFlag::Focusable | ui::InteractionFlag::Pressable
+    );
+    expect(
+        root != nullptr && first != nullptr && second != nullptr,
+        "focus widgets allocated"
+    );
+    if (root == nullptr || first == nullptr || second == nullptr) {
+        return;
+    }
+    root->add_child(first);
+    root->add_child(second);
+
+    ui::InputRouter router(root);
+    expect_eq(ui::kNoWidget, router.focused(), "nothing focused initially");
+
+    router.focus_next();
+    expect_eq(10u, router.focused(), "focus_next lands on first");
+    router.focus_next();
+    expect_eq(11u, router.focused(), "focus_next lands on second");
+    router.focus_next();
+    expect_eq(10u, router.focused(), "focus_next wraps to first");
+    router.focus_previous();
+    expect_eq(11u, router.focused(), "focus_previous wraps to last");
+
+    // Tab key moves focus forward; Shift+Tab backward.
+    router.commands().clear();
+    router.handle(
+        {.kind = ui::InputEvent::Kind::KeyDown, .key = ui::KeyCode::Tab}
+    );
+    expect_eq(10u, router.focused(), "Tab moves focus forward");
+    router.handle(
+        {.kind  = ui::InputEvent::Kind::KeyDown,
+         .key   = ui::KeyCode::Tab,
+         .shift = true}
+    );
+    expect_eq(11u, router.focused(), "Shift+Tab moves focus backward");
+
+    // FocusChanged actions were emitted for each move.
+    bool saw_focus_change = false;
+    ui::UiAction action{};
+    while (router.commands().pop(action)) {
+        if (action.kind == ui::UiActionKind::FocusChanged) {
+            saw_focus_change = true;
+        }
+    }
+    expect(saw_focus_change, "FocusChanged emitted");
+}
+
+void test_input_keyboard_and_text() {
+    ui::ScreenArena arena(8192);
+    ui::InteractiveWidget *field =
+        make_button(arena, 20, {0, 0, 200, 32}, ui::InteractionFlag::Focusable);
+    expect(field != nullptr, "text field allocated");
+    if (field == nullptr) {
+        return;
+    }
+
+    ui::InputRouter router(field);
+
+    // Without focus, key and text events emit nothing.
+    router.handle(
+        {.kind = ui::InputEvent::Kind::KeyDown, .key = ui::KeyCode::Enter}
+    );
+    expect(router.commands().empty(), "no key action without focus");
+
+    router.focus_next();
+    expect_eq(20u, router.focused(), "field focused");
+    router.commands().clear(); // drop the FocusChanged from focusing
+
+    router.handle(
+        {.kind = ui::InputEvent::Kind::KeyDown, .key = ui::KeyCode::Enter}
+    );
+    ui::UiAction action{};
+    expect(router.commands().pop(action), "key action popped");
+    expect_eq(ui::UiActionKind::KeyPressed, action.kind, "KeyPressed emitted");
+    expect_eq(20u, action.widget, "key action targets focused widget");
+    expect_eq(ui::KeyCode::Enter, action.key, "key code carried");
+
+    router.handle({.kind = ui::InputEvent::Kind::TextInput, .text = "hi"});
+    expect(router.commands().pop(action), "text action popped");
+    expect_eq(ui::UiActionKind::TextInput, action.kind, "TextInput emitted");
+    expect_eq(std::string_view("hi"), action.text, "text carried");
+}
+
+void test_input_disabled_state() {
+    ui::ScreenArena arena(8192);
+    ui::InteractiveWidget *button = make_button(
+        arena,
+        30,
+        {0, 0, 100, 50},
+        ui::InteractionFlag::Hoverable | ui::InteractionFlag::Pressable
+    );
+    expect(button != nullptr, "disabled-candidate allocated");
+    if (button == nullptr) {
+        return;
+    }
+    button->set_enabled(false);
+
+    ui::InputRouter router(button);
+    router.handle({.kind = ui::InputEvent::Kind::Tick});
+    expect_eq(
+        ui::VisualState::Disabled,
+        button->state(),
+        "disabled widget resolves Disabled state"
+    );
+
+    // A disabled widget still cannot be pressed.
+    router.handle(
+        {.kind = ui::InputEvent::Kind::PointerDown, .position = {50, 25}}
+    );
+    expect_eq(
+        ui::kNoWidget,
+        router.captured(),
+        "disabled widget does not capture"
+    );
+}
+
+// --- TextCache ------------------------------------------------------------
+
+void test_text_cache() {
+    ui::TextCache cache(64, 4);
+    expect_eq(64u, cache.capacity_bytes(), "cache capacity");
+    expect_eq(4u, cache.max_entries(), "cache max entries");
+
+    const std::string_view first = cache.intern("alpha");
+    expect_eq(std::string_view("alpha"), first, "intern returns text");
+    const std::string_view again = cache.intern("alpha");
+    expect_eq(first.data(), again.data(), "intern hits return same storage");
+    expect_eq(1u, cache.entry_count(), "duplicate intern does not grow");
+
+    (void)cache.intern("beta");
+    (void)cache.intern("gamma");
+    (void)cache.intern("delta");
+    expect_eq(4u, cache.entry_count(), "entry count at max");
+
+    // A fifth entry evicts the oldest instead of growing past the limit.
+    (void)cache.intern("epsilon");
+    expect_eq(4u, cache.entry_count(), "eviction keeps entry count bounded");
+    expect(cache.used_bytes() <= cache.capacity_bytes(), "bytes stay bounded");
+
+    // Text larger than the whole buffer is not stored.
+    const std::string oversized(128, 'x');
+    expect(cache.intern(oversized).empty(), "oversized text rejected");
+
+    cache.reset();
+    expect_eq(0u, cache.entry_count(), "reset clears entries");
+    expect_eq(0u, cache.used_bytes(), "reset rewinds buffer");
+}
+
+} // namespace
+
+int main() {
+    try {
+        test_interaction_flags();
+        test_state_skins();
+        test_focus_ring();
+        test_arena_allocate_and_reset();
+        test_arena_make_widget();
+        test_arena_lifetimes();
+        test_draw_list_emission();
+        test_draw_batcher();
+        test_container_layout_and_draw();
+        test_interactive_widget_skin_draw();
+        test_input_hover_press_activate();
+        test_input_drag();
+        test_input_focus_and_tab();
+        test_input_keyboard_and_text();
+        test_input_disabled_state();
+        test_text_cache();
+    } catch (...) {
+        return 1;
+    }
+    return g_failures == 0 ? 0 : 1;
+}

@@ -40,13 +40,20 @@ CMakeLists.txt (options: AUS_BUILD_TOTP, AUS_DESKTOP_BUILD, AUS_BUILD_TESTS)
 | Target | Source | Responsibility | Depends on |
 | --- | --- | --- | --- |
 | `aus_desktop_core` | `src/domain/`, `src/application/` (headers in `include/aus/desktop/`) | Domain types (`TotpAccount`, `TotpSettings`, `TotpAlgorithm`, `SecureBytes`, `VaultData`) and use cases (`generate_totp`, `TotpRuntime`, Base32, account service, vault crypto/codec/store/service, backup service) | TOTP C ABI, `libsodium`, `yyjson` |
-| `aus_desktop_ui` | `src/ui/` | SDL3 platform/window adaptor, rendering, themes, asset loading | `aus_desktop_core`, SDL3, generated `vars/*` headers |
+| `aus_desktop_ui` | `src/ui/` | Renderer-independent widget foundation (widget contract, interaction states/skins, arenas, draw list, input router) plus the SDL3 platform/window adaptor, rendering, themes, and asset loading | `aus_desktop_core`, SDL3, generated `vars/*` headers |
 | `Aus` | `src/main.cpp` | Composition root; calls `aus::desktop::ui::run()` | `aus_desktop_ui` |
 
 Dependency rule: `core` never includes SDL headers or UI types. UI code calls
 application use cases and translates results to presentation state. Platform
 adapters stay in `ui`; future non-SDL adapters (other OS backends, tests, or
 headless harnesses) can link `aus_desktop_core` directly.
+
+Within `aus_desktop_ui`, the widget foundation is renderer independent: its
+headers use no SDL types, so widgets, skins, arenas, the draw list, and the
+input router can be built and unit-tested headlessly. SDL3 is confined to the
+platform adaptor and the `Renderer` implementation that executes the draw list;
+SDL3 include directories are private to the target, which keeps any SDL leakage
+into the widget layer a compile error.
 
 `app/desktop/experimental/` holds older, incomplete prototypes and is not
 compiled or installed. `app/web/`, `app/mobile/`, and `packages/` are reserved
@@ -122,6 +129,46 @@ and nonces, codec validation, and auto-lock behavior.
   replacement with injected write failures, file import/export, and
   authenticated invalid payload rejection.
 
+## UI foundation
+
+The desktop UI is built on a small, renderer-independent widget foundation in
+`aus_desktop_ui` (`include/aus/desktop/ui/`, `src/ui/`). It defines the contract
+the functional screens (issue #7) and the backup/auto-lock UI (issue #8) build
+on; nothing here depends on SDL.
+
+- `widget.hpp`: the abstract `Widget` contract (`measure`, `arrange`, `update`,
+  `draw`) with three branches — `StaticWidget` (non-interactive leaf),
+  `InteractiveWidget` (owns an `InteractionFlags` bitmask, a resolved
+  `VisualState`, and a `StateSkins<VisualState>` table), and `Container`
+  (owns and stacks child widgets). Widgets carry stable `WidgetId`s and hold no
+  heap resources.
+- `skins.hpp`: `Skin` (colors plus border/corner geometry) and
+  `StateSkins<StateEnum>`, a bounds-safe state-indexed lookup whose default
+  state lives at index 0. The focus indicator is a separate `FocusRing` overlay,
+  never baked into a state skin.
+- `arenas.hpp`: `ResourceArena` (long-lived skins/text cache), `ScreenArena`
+  (widget tree, reset on screen rebuild), and `FrameArena` (per-frame draw
+  commands and scratch). `BumpArena::make` constructs heap-free types in place;
+  `reset` rewinds without running destructors, which is safe because widget data
+  owns no resources.
+- `draw_list.hpp`: `DrawList` emits `DrawCommand`s (solid rect, icon, text) that
+  reference generated `MaterialId` / `TextStyleId` handles; `DrawBatcher` groups
+  consecutive same-state commands into `DrawBatch`es so a renderer issues one
+  backend call per batch instead of one per widget. `renderer.hpp` declares the
+  `Renderer` interface the SDL adapter implements.
+- `input.hpp`: `InputRouter` routes pointer/keyboard events using stable ids,
+  pointer capture, hover and focus state, and Tab focus traversal. It emits
+  `UiAction`s through a bounded `CommandQueue` rather than per-widget callbacks.
+- `resources.hpp`: `TextCache`, a bounded interning cache for UI text.
+
+Tests in `app/desktop/tests/ui_core_tests.cpp` (CTest `desktop.ui`) cover flag
+bitmasks, skin lookup and fallback, focus-ring geometry, arena allocate/reset
+and lifetimes, draw-list emission and batching, container layout, state
+resolution (hover/press/drag/disabled), pointer capture, focus/Tab, keyboard and
+text routing, and the bounded text cache. The test target links `aus_desktop_ui`
+but includes only the renderer-independent headers, so SDL leakage into the
+widget layer fails the build.
+
 ## Code generation pipeline
 
 All generated files live under the build directory (except the two generated
@@ -155,8 +202,8 @@ when the YAML sources or generator change.
 - `tools/desktop_assets/generate_atlas.py` combines the vendored Material-style
   SVG icons in `app/desktop/assets/icons/`, rounded-rectangle swatches from
   `design/tokens/rounded.yaml`, and 60 timer-indicator frames into
-  `assets/images/atlas.svg` plus `vars/atlas.hpp` with source rectangles for
-  SDL rendering.
+  `assets/images/atlas.svg` plus `vars/atlas.hpp` with renderer-independent
+  `MaterialId`s and source rectangles.
 - Icons and fonts are vendored in the repository; the build never downloads
   assets. `app/desktop/tools/provide_fonts.py` is an optional maintainer tool,
   not part of the build.
@@ -184,6 +231,7 @@ for the full policy.
 | Desktop vault | `app/desktop/tests/vault_tests.cpp` | CTest `desktop.vault` |
 | Desktop accounts/TOTP | `app/desktop/tests/account_tests.cpp` | CTest `desktop.accounts` |
 | Desktop backup | `app/desktop/tests/backup_tests.cpp` | CTest `desktop.backup` |
+| Desktop UI foundation | `app/desktop/tests/ui_core_tests.cpp` | CTest `desktop.ui` |
 | Tooling | `tools/*/tests/` | `python -m unittest discover -s tools -t . -p "test_*.py"` |
 | Formatting / static analysis | `format_check` and `tidy` targets | clang-format, clang-tidy |
 
