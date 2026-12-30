@@ -126,5 +126,3 @@ Non-PR automation uses tag pushes or manual dispatch (`package.yml`).
   only store client-encrypted vault blobs; TOTP codes are always computed on the
   client.
 - QR code import, web/mobile applications, and browser extensions.
-- Live GitHub Project provisioning (documented in
-  [GitHub Project setup](project/github-project.md)).

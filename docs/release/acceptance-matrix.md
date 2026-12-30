@@ -4,8 +4,9 @@ This matrix defines what must be true before the first functional MVP release
 of `aus`. Phase 1 covers repository and build foundations; Phase 2 covers vault
 functionality. Status values:
 
-- **Done (local)**: implemented and verified locally; remote CI will confirm on
-  the first push.
+- **Done**: implemented and verified locally and in remote CI.
+- **Implemented**: implemented and locally verified; end-to-end remote
+  verification pending (for example, the first release tag run).
 - **Not started**: planned for Phase 2.
 - **Out of scope**: explicitly deferred from the MVP.
 
@@ -18,19 +19,19 @@ fix or written waiver.
 
 | ID | Area | Requirement | Verification | Status |
 | --- | --- | --- | --- | --- |
-| FND-01 | Build | Native TOTP, WASM TOTP, and desktop Debug/Release presets configure and build with Clang + Ninja | `workflow-totp-native-*`, `workflow-totp-wasm-*`, `workflow-desktop-*` | Done (local) |
-| FND-02 | Build | Desktop targets separate `aus_desktop_core` (no SDL) and `aus_desktop_ui` (SDL3); `Aus` is the composition root | Target dependency inspection; `desktop.core` test links core without SDL headers | Done (local) |
-| FND-03 | Build | `experimental/` sources are excluded from compilation | Build file review; builds contain no experimental objects | Done (local) |
-| FND-04 | Codegen | Design tokens generate deterministic C++ headers plus `tokens.css`/`tokens.ts` into the build tree | `tools/design_tokens/tests`; rerun produces byte-identical output | Done (local) |
-| FND-05 | Codegen | Font asset table and icon/primitive atlas generate from vendored assets with no network access | `tools/desktop_assets/tests`; desktop build generates `vars/font_assets.hpp` and `vars/atlas.hpp` | Done (local) |
-| FND-06 | Assets | Legacy committed `TOTP.wasm` and generated `version.js` are removed from source control and ignored by git | `git ls-files`; `.gitignore` | Done (local) |
-| FND-07 | Versioning | TOTP core, JS package, and desktop versions are validated; `VERSION`, `ABI_VERSION`, and generated headers exist | `python tools/version/check.py`; C++/JS version tests | Done (local) |
-| FND-08 | Versioning | Build fails on TOTP core / `@zuudevs/totp` version mismatch | CMake configure check; `test_check.py` | Done (local) |
-| FND-09 | Tests | TOTP C++ and JS conformance suites pass for native and WASM Debug/Release | CTest `totp.native`; `node --test` RFC/differential suite | Done (local) |
-| FND-10 | Quality | `format_check` and `tidy` targets pass for TOTP and desktop sources | `cmake --build --target format_check`; `--target tidy` | Done (local) |
-| FND-11 | CI | PR CI uses area path filters, exposes a single `ci-gate` check, and runs format, tidy, Python, TOTP, and desktop jobs | `.github/workflows/ci.yml`; first green PR run | Done (local), pending remote run |
-| FND-12 | Packaging | Tag `totp-v*` builds/publishes npm package; tag `desktop-v*` builds/uploads release zip; tags are validated | `.github/workflows/package.yml`; `tools/version/check.py --tag` | Done (local), pending remote run |
-| FND-13 | Docs | README, architecture, versioning, ADR, acceptance matrix, severity gates, release checklist, project setup, issue/PR templates exist in English | Documentation review | Done (local) |
+| FND-01 | Build | Native TOTP, WASM TOTP, and desktop Debug/Release presets configure and build with Clang + Ninja | `workflow-totp-native-*`, `workflow-totp-wasm-*`, `workflow-desktop-*` | Done |
+| FND-02 | Build | Desktop targets separate `aus_desktop_core` (no SDL) and `aus_desktop_ui` (SDL3); `Aus` is the composition root | Target dependency inspection; `desktop.core` test links core without SDL headers | Done |
+| FND-03 | Build | `experimental/` sources are excluded from compilation | Build file review; builds contain no experimental objects | Done |
+| FND-04 | Codegen | Design tokens generate deterministic C++ headers plus `tokens.css`/`tokens.ts` into the build tree | `tools/design_tokens/tests`; rerun produces byte-identical output | Done |
+| FND-05 | Codegen | Font asset table and icon/primitive atlas generate from vendored assets with no network access | `tools/desktop_assets/tests`; desktop build generates `vars/font_assets.hpp` and `vars/atlas.hpp` | Done |
+| FND-06 | Assets | Legacy committed `TOTP.wasm` and generated `version.js` are removed from source control and ignored by git | `git ls-files`; `.gitignore` | Done |
+| FND-07 | Versioning | TOTP core, JS package, and desktop versions are validated; `VERSION`, `ABI_VERSION`, and generated headers exist | `python tools/version/check.py`; C++/JS version tests | Done |
+| FND-08 | Versioning | Build fails on TOTP core / `@zuudevs/totp` version mismatch | CMake configure check; `test_check.py` | Done |
+| FND-09 | Tests | TOTP C++ and JS conformance suites pass for native and WASM Debug/Release | CTest `totp.native`; `node --test` RFC/differential suite | Done |
+| FND-10 | Quality | `format_check` and `tidy` targets pass for TOTP and desktop sources | `cmake --build --target format_check`; `--target tidy` | Done |
+| FND-11 | CI | PR CI uses area path filters, exposes a single `ci-gate` check, and runs format, tidy, Python, TOTP, and desktop jobs | `.github/workflows/ci.yml` | Done |
+| FND-12 | Packaging | Tag `totp-v*` builds/publishes npm package; tag `desktop-v*` builds/uploads release zip; tags are validated | `.github/workflows/package.yml`; `tools/version/check.py --tag` | Implemented; first tag run pending |
+| FND-13 | Docs | README, architecture, versioning, ADR, acceptance matrix, severity gates, release checklist, project workflow, issue/PR templates exist in English | Documentation review | Done |
 
 ## Phase 2 — MVP functional scope
 
