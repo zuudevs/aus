@@ -1,0 +1,16 @@
+// Generated from app/desktop/VERSION by CMake.
+// Do not edit the generated copy in the build directory.
+#pragma once
+
+#define AUS_DESKTOP_VERSION_MAJOR @AUS_DESKTOP_VERSION_MAJOR@
+#define AUS_DESKTOP_VERSION_MINOR @AUS_DESKTOP_VERSION_MINOR@
+#define AUS_DESKTOP_VERSION_PATCH @AUS_DESKTOP_VERSION_PATCH@
+#define AUS_DESKTOP_VERSION_STRING "@AUS_DESKTOP_VERSION@"
+
+#define AUS_DESKTOP_MAKE_VERSION(major, minor, patch) \
+    (((major) << 16) | ((minor) << 8) | (patch))
+#define AUS_DESKTOP_VERSION_CHECK(major, minor, patch) \
+    AUS_DESKTOP_MAKE_VERSION((major), (minor), (patch))
+
+#define AUS_DESKTOP_VERSION AUS_DESKTOP_MAKE_VERSION( \
+    AUS_DESKTOP_VERSION_MAJOR, AUS_DESKTOP_VERSION_MINOR, AUS_DESKTOP_VERSION_PATCH)
