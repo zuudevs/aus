@@ -1,0 +1,13 @@
+motion:
+  state-change:
+    duration: 120ms
+    delay: 0ms
+    timingFunction: ease-out
+  surface-enter:
+    duration: 200ms
+    delay: 0ms
+    timingFunction: cubic-bezier(0.2, 0, 0, 1)
+  surface-exit:
+    duration: 150ms
+    delay: 0ms
+    timingFunction: cubic-bezier(0.3, 0, 1, 1)

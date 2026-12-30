@@ -1,52 +1,188 @@
-name: C++ Build
+name: CI
 
 on:
-  push:
-    branches:
-      - main
   pull_request:
     branches:
       - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
-    name: Build (${{ matrix.os }} / ${{ matrix.preset }})
-    runs-on: ${{ matrix.os }}
-    
+  changes:
+    name: Detect changed areas
+    runs-on: ubuntu-latest
+    outputs:
+      totp: ${{ steps.areas.outputs.totp }}
+      desktop: ${{ steps.areas.outputs.desktop }}
+      python: ${{ steps.areas.outputs.python }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
+
+      - name: Filter changed paths
+        id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            totp:
+              - 'libs/totp/**'
+              - 'CMakeLists.txt'
+              - 'CMakePresets.json'
+              - 'cmake/**'
+              - 'tools/version/**'
+              - 'requirements.txt'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/setup-toolchains/**'
+            desktop:
+              - 'app/desktop/**'
+              - 'design/**'
+              - 'tools/**'
+              - 'vcpkg.json'
+              - 'CMakeLists.txt'
+              - 'CMakePresets.json'
+              - 'cmake/**'
+              - 'requirements.txt'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/setup-toolchains/**'
+            python:
+              - 'tools/**'
+              - 'libs/totp/VERSION'
+              - 'libs/totp/ABI_VERSION'
+              - 'libs/totp/bindings/js/package.json'
+              - 'app/desktop/VERSION'
+              - 'requirements.txt'
+              - '.github/workflows/ci.yml'
+
+      - name: Resolve changed areas
+        id: areas
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          FILTER_TOTP: ${{ steps.filter.outputs.totp }}
+          FILTER_DESKTOP: ${{ steps.filter.outputs.desktop }}
+          FILTER_PYTHON: ${{ steps.filter.outputs.python }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "totp=true" >> "$GITHUB_OUTPUT"
+            echo "desktop=true" >> "$GITHUB_OUTPUT"
+            echo "python=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "totp=$FILTER_TOTP" >> "$GITHUB_OUTPUT"
+            echo "desktop=$FILTER_DESKTOP" >> "$GITHUB_OUTPUT"
+            echo "python=$FILTER_PYTHON" >> "$GITHUB_OUTPUT"
+          fi
+
+  python:
+    name: Tooling and versions (Python)
+    needs: changes
+    if: >-
+      needs.changes.outputs.python == 'true' ||
+      needs.changes.outputs.totp == 'true' ||
+      needs.changes.outputs.desktop == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: python -m pip install --upgrade pip -r requirements.txt
+
+      - name: Check version files
+        run: python tools/version/check.py
+
+      - name: Run tooling tests
+        run: python -m unittest discover -s tools -t . -p "test_*.py" -v
+
+  totp:
+    name: TOTP (${{ matrix.preset }})
+    needs: changes
+    if: needs.changes.outputs.totp == 'true'
+    runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
-        os: 
-          - windows-latest
-
-        preset: 
-          - totp-debug-x64
-          - totp-release-x64
-          - windows-debug-x64
-          - windows-release-x64
-    
+        preset:
+          - totp-native-debug-x64
+          - totp-native-release-x64
+          - totp-wasm-debug
+          - totp-wasm-release
     steps:
-      - name: Checkout Repository
+      - name: Checkout repository
         uses: actions/checkout@v7
 
       - name: Setup toolchain
         uses: ./.github/actions/setup-toolchains
 
-      - name: Setup Clang
+      - name: Build and test ${{ matrix.preset }}
         shell: pwsh
-        run: |
-          choco install llvm --version=23.1.2 --yes --no-progress --force
-          clang-format --version
+        run: cmake --workflow --preset "workflow-${{ matrix.preset }}"
 
-      - name: Configure Preset
+      - name: Setup Node.js
+        if: startsWith(matrix.preset, 'totp-wasm-')
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Run JavaScript conformance tests
+        if: startsWith(matrix.preset, 'totp-wasm-')
+        working-directory: libs/totp/bindings/js
         shell: pwsh
-        run: cmake --preset ${{ matrix.preset }}
+        run: node --test tests/totp.test.js tests/version.test.js
 
-      - name: Build
-        run: cmake --build build/${{ matrix.preset }}
+  desktop:
+    name: Desktop (${{ matrix.preset }})
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: windows-latest
+    env:
+      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/.vcpkg-cache,readwrite"
+    strategy:
+      fail-fast: false
+      matrix:
+        preset:
+          - desktop-debug-x64
+          - desktop-release-x64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
 
-  tidy:
-    name: tidy
+      - name: Cache vcpkg binary packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-
+
+      - name: Setup toolchain
+        uses: ./.github/actions/setup-toolchains
+
+      - name: Install Python dependencies
+        shell: pwsh
+        run: python -m pip install -r requirements.txt
+
+      - name: Build and test ${{ matrix.preset }}
+        shell: pwsh
+        run: cmake --workflow --preset "workflow-${{ matrix.preset }}"
+
+  format:
+    name: Format (clang-format)
+    needs: changes
+    if: needs.changes.outputs.totp == 'true' || needs.changes.outputs.desktop == 'true'
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -55,52 +191,76 @@ jobs:
       - name: Setup toolchain
         uses: ./.github/actions/setup-toolchains
 
-      - name: Configure CMake
-        run: cmake --preset totp-debug-x64
+      - name: Configure
+        shell: pwsh
+        run: cmake --preset totp-native-debug-x64
 
-      - name: Build compile database
-        run: cmake --build build/totp-debug-x64
+      - name: Check formatting
+        shell: pwsh
+        run: cmake --build build/totp-native-debug-x64 --target format_check
 
-      - name: Run clang-tidy
-        run: cmake --build build/totp-debug-x64 --target tidy
-    
-  lint:
-    name: lint
+  tidy:
+    name: Tidy (clang-tidy)
+    needs: changes
+    if: needs.changes.outputs.totp == 'true' || needs.changes.outputs.desktop == 'true'
     runs-on: windows-latest
+    env:
+      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/.vcpkg-cache,readwrite"
     steps:
-        - name: Checkout repository
-          uses: actions/checkout@v7
-
-        - name: Setup Python
-          uses: actions/setup-python@v5
-          with:
-            python-version: "3.12"
-
-        - name: Lint Version
-          shell: pwsh
-          run: python "scripts/lint_version.py"
-
-  format:
-    name: Format
-    runs-on: windows-latest
-    steps:
-      - name: Checkout Repository
+      - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Setup Clang
-        shell: pwsh
-        run: |
-          choco install llvm --version=23.1.2 --yes --no-progress --force
-          clang-format --version
+      - name: Cache vcpkg binary packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-
 
-      - name: Check Formatting
+      - name: Setup toolchain
+        uses: ./.github/actions/setup-toolchains
+
+      - name: Install Python dependencies
         shell: pwsh
+        run: python -m pip install -r requirements.txt
+
+      - name: Configure
+        shell: pwsh
+        run: cmake --preset desktop-debug-x64
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build --preset desktop-debug-x64
+
+      - name: Run clang-tidy
+        shell: pwsh
+        run: cmake --build --preset desktop-debug-x64 --target tidy
+
+  ci-gate:
+    name: ci-gate
+    needs:
+      - changes
+      - python
+      - totp
+      - desktop
+      - format
+      - tidy
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify required jobs succeeded or were skipped
+        shell: bash
+        env:
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          $files = @(
-            Get-ChildItem -Path libs -Recurse -File |
-              Where-Object { $_.Extension -in ".cpp", ".hpp" }
-          )
-          if ($files.Count -eq 0) {
-            throw "No C++ files were found for formatting validation."
-          }
-          & clang-format --style="file:.clang-format" --dry-run --Werror $files.FullName
+          echo "$NEEDS"
+          status=0
+          for job in changes python totp desktop format tidy; do
+            result=$(echo "$NEEDS" | jq -r --arg job "$job" '.[$job].result')
+            if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then
+              echo "::error::Job '$job' finished with result '$result'"
+              status=1
+            fi
+          done
+          exit $status

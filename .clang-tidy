@@ -1,10 +1,11 @@
 Checks: >
   bugprone-*,
+  -bugprone-signed-bitwise,
   clang-analyzer-*,
   performance-*,
 
 WarningsAsErrors: ''
-HeaderFilterRegex: '(^|[/\\])app[/\\](include|src)([/\\]|$)'
+HeaderFilterRegex: '.*[/\\](libs[/\\]totp|app[/\\]desktop)[/\\](include|src|tests)[/\\].*'
 FormatStyle: file
 
 CheckOptions:

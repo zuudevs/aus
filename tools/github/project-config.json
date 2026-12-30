@@ -1,0 +1,75 @@
+{
+  "name": "Aus Delivery",
+  "description": "GitHub Project configuration for aus. Import/setup instructions are in docs/project/github-project.md.",
+  "fields": [
+    {
+      "name": "Status",
+      "type": "single_select",
+      "options": ["Backlog", "Todo", "In progress", "Review", "Done"]
+    },
+    {
+      "name": "Area",
+      "type": "single_select",
+      "options": ["TOTP", "Desktop", "Web", "Mobile", "Packaging", "Infra", "Docs"]
+    },
+    {
+      "name": "Type",
+      "type": "single_select",
+      "options": ["Feature", "Defect", "Task", "Spike"]
+    },
+    {
+      "name": "Severity",
+      "type": "single_select",
+      "options": ["Blocker", "Critical", "Major", "Minor", "Trivial"]
+    },
+    {
+      "name": "Release",
+      "type": "single_select",
+      "options": ["MVP", "Post-MVP", "Backlog"]
+    },
+    {
+      "name": "Target date",
+      "type": "date"
+    }
+  ],
+  "views": [
+    {
+      "name": "Board",
+      "layout": "board",
+      "group_by": "Status"
+    },
+    {
+      "name": "Open Defects by Severity",
+      "layout": "table",
+      "filter": "is:open type:Defect",
+      "group_by": "Severity"
+    },
+    {
+      "name": "Progress per Area",
+      "layout": "table",
+      "group_by": "Area"
+    },
+    {
+      "name": "MVP Readiness",
+      "layout": "table",
+      "filter": "release:MVP"
+    },
+    {
+      "name": "Blocked",
+      "layout": "table",
+      "filter": "label:status:blocked"
+    },
+    {
+      "name": "Throughput",
+      "layout": "roadmap",
+      "group_by": "Target date"
+    }
+  ],
+  "labels": {
+    "area": ["area:totp", "area:desktop", "area:web", "area:mobile", "area:packaging", "area:infra", "area:docs"],
+    "type": ["type:feature", "type:bug", "type:task", "type:spike"],
+    "severity": ["severity:blocker", "severity:critical", "severity:major", "severity:minor", "severity:trivial"],
+    "release": ["release:mvp", "release:post-mvp"],
+    "workflow": ["status:blocked", "needs:triage"]
+  }
+}

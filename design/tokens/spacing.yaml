@@ -1,0 +1,7 @@
+gutter-extra-small: 4px
+gutter-small: 8px
+gutter-medium: 16px
+gutter-large: 24px
+gutter-extra-large: 32px
+section: 48px
+page-margin: 32px
