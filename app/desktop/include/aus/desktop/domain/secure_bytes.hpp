@@ -29,6 +29,9 @@ public:
         return {data_, size_};
     }
 
+    /// Explicit deep copy into another secure buffer (for transactional edits).
+    [[nodiscard]] SecureBytes clone() const;
+
     void assign(std::span<const std::uint8_t> bytes);
     void clear() noexcept;
 

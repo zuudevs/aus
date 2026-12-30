@@ -50,18 +50,18 @@ fix or written waiver.
 
 | ID | Area | Requirement | Verification | Status |
 | --- | --- | --- | --- | --- |
-| ACC-01 | Accounts | Add an account with issuer, label, Base32 secret (case-insensitive, spaces allowed), algorithm (SHA-1/SHA-256/SHA-512), digits (6–8), and period (≥1 s) | Application tests; manual UI flow | Not started |
-| ACC-02 | Accounts | Edit and delete accounts with atomic persistence; failures do not leave a partially written vault | Repository tests using fault injection; round-trip checks | Not started |
-| ACC-03 | Accounts | Invalid Base32 characters, bad padding, secret lengths outside 1–64 bytes, invalid digits, and non-positive periods are rejected with actionable messages | Validation tests covering each failure mode | Not started |
-| ACC-04 | Accounts | Search/filter accounts by issuer or label without revealing secrets | UI/application tests | Not started |
+| ACC-01 | Accounts | Add an account with issuer, label, Base32 secret (case-insensitive, spaces allowed), algorithm (SHA-1/SHA-256/SHA-512), digits (6–8), and period (≥1 s) | Application tests; manual UI flow | Implemented; remote CI and UI pending |
+| ACC-02 | Accounts | Edit and delete accounts with atomic persistence; failures do not leave a partially written vault | Repository tests using fault injection; round-trip checks | Implemented; remote CI and UI pending |
+| ACC-03 | Accounts | Invalid Base32 characters, bad padding, secret lengths outside 1–64 bytes, invalid digits, and non-positive periods are rejected with actionable messages | Validation tests covering each failure mode | Implemented; remote CI and UI pending |
+| ACC-04 | Accounts | Search/filter accounts by issuer or label without revealing secrets | UI/application tests | Implemented; remote CI and UI pending |
 
 ### TOTP behaviour
 
 | ID | Area | Requirement | Verification | Status |
 | --- | --- | --- | --- | --- |
-| TOTP-01 | TOTP | Codes match RFC 6238/4226 reference vectors for SHA-1, SHA-256, and SHA-512 in the shared core | Existing C++/JS conformance suites plus desktop application tests | Not started |
-| TOTP-02 | TOTP | Displayed code refreshes at period boundaries and countdown reflects remaining time using a monotonic clock | Deterministic clock tests; manual countdown check | Not started |
-| TOTP-03 | TOTP | Time-step boundaries handle 30 s and custom periods, including last valid second and rollover | Boundary tests around `period - 1`, `period`, and multi-period windows | Not started |
+| TOTP-01 | TOTP | Codes match RFC 6238/4226 reference vectors for SHA-1, SHA-256, and SHA-512 in the shared core | Existing C++/JS conformance suites plus desktop application tests | Implemented; remote CI and UI pending |
+| TOTP-02 | TOTP | Displayed code refreshes at period boundaries and countdown reflects remaining time using a monotonic clock | Deterministic clock tests; manual countdown check | Implemented; remote CI and UI pending |
+| TOTP-03 | TOTP | Time-step boundaries handle 30 s and custom periods, including last valid second and rollover | Boundary tests around `period - 1`, `period`, and multi-period windows | Implemented; remote CI and UI pending |
 | TOTP-04 | TOTP | Copying a code uses the local clipboard and does not log or persist the code | Manual UI check; log capture inspection | Not started |
 
 ### Encrypted backup (MVP scope)

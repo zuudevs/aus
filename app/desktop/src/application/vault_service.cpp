@@ -113,7 +113,39 @@ VaultResult<void> VaultService::save() {
         );
     }
 
-    auto payload = serialize_vault_data(data_);
+    auto persisted = persist(data_);
+    if (!persisted) {
+        return persisted;
+    }
+    last_activity_ = now();
+    return {};
+}
+
+VaultResult<void> VaultService::commit(domain::VaultData next_data) {
+    if (state_ != VaultState::Unlocked || !material_.has_value()) {
+        return std::unexpected(
+            make_error(VaultErrorCode::Locked, "Vault is locked.")
+        );
+    }
+
+    auto persisted = persist(next_data);
+    if (!persisted) {
+        return persisted;
+    }
+
+    data_          = std::move(next_data);
+    last_activity_ = now();
+    return {};
+}
+
+VaultResult<void> VaultService::persist(const domain::VaultData &candidate) {
+    if (!material_.has_value()) {
+        return std::unexpected(
+            make_error(VaultErrorCode::Locked, "Vault is locked.")
+        );
+    }
+
+    auto payload = serialize_vault_data(candidate);
     if (!payload) {
         return std::unexpected(payload.error());
     }

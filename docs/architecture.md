@@ -39,7 +39,7 @@ CMakeLists.txt (options: AUS_BUILD_TOTP, AUS_DESKTOP_BUILD, AUS_BUILD_TESTS)
 
 | Target | Source | Responsibility | Depends on |
 | --- | --- | --- | --- |
-| `aus_desktop_core` | `src/domain/`, `src/application/` (headers in `include/aus/desktop/`) | Domain types (`TotpAccount`, `TotpSettings`, `TotpAlgorithm`, `SecureBytes`, `VaultData`) and use cases (`generate_totp`, vault crypto/codec/store/service) | TOTP C ABI, `libsodium`, `yyjson` |
+| `aus_desktop_core` | `src/domain/`, `src/application/` (headers in `include/aus/desktop/`) | Domain types (`TotpAccount`, `TotpSettings`, `TotpAlgorithm`, `SecureBytes`, `VaultData`) and use cases (`generate_totp`, `TotpRuntime`, Base32, account service, vault crypto/codec/store/service) | TOTP C ABI, `libsodium`, `yyjson` |
 | `aus_desktop_ui` | `src/ui/` | SDL3 platform/window adaptor, rendering, themes, asset loading | `aus_desktop_core`, SDL3, generated `vars/*` headers |
 | `Aus` | `src/main.cpp` | Composition root; calls `aus::desktop::ui::run()` | `aus_desktop_ui` |
 
@@ -75,6 +75,29 @@ Tests in `app/desktop/tests/vault_tests.cpp` (CTest `desktop.vault`) cover
 container round-trips, wrong passwords, header/ciphertext tampering,
 truncation, future versions, KDF bounds, atomic-write failures, unique salts
 and nonces, codec validation, and auto-lock behavior.
+
+## Accounts and TOTP runtime
+
+- `application/base32.*` decodes case-insensitive Base32 secrets with ASCII
+  spaces and optional matching RFC 4648 padding. It rejects invalid characters,
+  bad padding, malformed lengths, non-zero trailing bits, and decoded lengths
+  outside 1-64 bytes with messages that include the offending position.
+- `application/account_service.*` validates non-blank UTF-8 issuer and label,
+  SHA-1/SHA-256/SHA-512, 6-8 digits, period >= 1 s, and the decoded secret.
+  Add, update, and delete clone the current `VaultData`, persist the complete
+  candidate through `VaultService::commit`, and adopt it only after the atomic
+  write succeeds, so failures leave memory and disk unchanged. Search returns
+  `AccountSummary` values that never contain secrets.
+- `application/generate_totp.*` wraps the shared TOTP C ABI (`libs/totp`) and
+  wipes its `TOTPSlot` before returning. `application/totp_runtime.*` caches
+  codes per time step and anchors the wall clock once per account/settings/
+  secret combination while advancing countdown and rollover from the injected
+  monotonic clock; forward wall jumps and account changes re-anchor
+  deterministically.
+- Tests in `app/desktop/tests/account_tests.cpp` (CTest `desktop.accounts`)
+  cover Base32 validation, RFC 6238 vectors, account CRUD/search,
+  fault-injected atomic persistence, lock behavior, and deterministic TOTP
+  countdown and rollover boundaries.
 
 ## Code generation pipeline
 
@@ -136,6 +159,7 @@ for the full policy.
 | TOTP JavaScript | `libs/totp/bindings/js/tests/` | `node --test` (RFC 4226/6238/4648 vectors, differential tests, version lock) |
 | Desktop core | `app/desktop/tests/core_tests.cpp` | CTest `desktop.core` |
 | Desktop vault | `app/desktop/tests/vault_tests.cpp` | CTest `desktop.vault` |
+| Desktop accounts/TOTP | `app/desktop/tests/account_tests.cpp` | CTest `desktop.accounts` |
 | Tooling | `tools/*/tests/` | `python -m unittest discover -s tools -t . -p "test_*.py"` |
 | Formatting / static analysis | `format_check` and `tidy` targets | clang-format, clang-tidy |
 

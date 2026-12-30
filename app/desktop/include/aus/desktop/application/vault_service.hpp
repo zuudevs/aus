@@ -41,6 +41,9 @@ public:
     /// Re-encrypts the current data in a fresh container and replaces the file.
     [[nodiscard]] VaultResult<void> save();
 
+    /// Persists candidate vault data atomically and adopts it only on success.
+    [[nodiscard]] VaultResult<void> commit(domain::VaultData next_data);
+
     /// Null while locked or empty.
     [[nodiscard]] const domain::VaultData *data() const noexcept;
 
@@ -52,6 +55,7 @@ public:
 
 private:
     [[nodiscard]] std::chrono::steady_clock::time_point now() const;
+    [[nodiscard]] VaultResult<void> persist(const domain::VaultData &candidate);
 
     FileVaultStore &store_;
     MonotonicClock clock_;

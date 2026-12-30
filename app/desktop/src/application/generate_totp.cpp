@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 
+#include <sodium.h>
 #include <totp.hpp>
 
 namespace aus::desktop::application {
@@ -13,6 +14,16 @@ namespace {
 constexpr std::size_t kMaxSecretLength = kMaxRawKeySize;
 constexpr std::uint32_t kMinDigits     = kMinOTPDigits;
 constexpr std::uint32_t kMaxDigits     = kMaxOTPDigits;
+
+struct TotpSlotGuard {
+    TOTPSlot slot{};
+
+    TotpSlotGuard()                                 = default;
+    TotpSlotGuard(const TotpSlotGuard &)            = delete;
+    TotpSlotGuard &operator=(const TotpSlotGuard &) = delete;
+
+    ~TotpSlotGuard() noexcept { sodium_memzero(&slot, sizeof(slot)); }
+};
 
 TotpCode invoke(
     TOTPSlot &slot,
@@ -61,10 +72,6 @@ TotpCode invoke(
         reinterpret_cast<const char *>(slot.otp_out),
         settings.digits
     );
-    result.base32.assign(
-        reinterpret_cast<const char *>(slot.b32_out),
-        slot.b32_len
-    );
     return result;
 }
 
@@ -81,17 +88,18 @@ TotpCode generate_totp(
         return result;
     }
 
-    if (settings.period_seconds == 0 || settings.digits < kMinDigits ||
+    if (!domain::is_valid_algorithm(settings.algorithm) ||
+        settings.period_seconds == 0 || settings.digits < kMinDigits ||
         settings.digits > kMaxDigits) {
         TotpCode result{};
         result.status = TotpStatus::InvalidParameter;
         return result;
     }
 
-    TOTPSlot slot{};
-    std::copy(secret.begin(), secret.end(), slot.raw_secret);
+    TotpSlotGuard slot;
+    std::copy(secret.begin(), secret.end(), slot.slot.raw_secret);
 
-    return invoke(slot, secret.size(), unix_time, settings);
+    return invoke(slot.slot, secret.size(), unix_time, settings);
 }
 
 } // namespace aus::desktop::application

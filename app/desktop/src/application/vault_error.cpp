@@ -15,6 +15,9 @@ const char *vault_error_code_name(VaultErrorCode code) noexcept {
     case VaultErrorCode::SerializationError:   return "SerializationError";
     case VaultErrorCode::CryptoFailure:        return "CryptoFailure";
     case VaultErrorCode::Locked:               return "Locked";
+    case VaultErrorCode::AccountNotFound:      return "AccountNotFound";
+    case VaultErrorCode::InvalidBase32:        return "InvalidBase32";
+    case VaultErrorCode::InvalidAccountField:  return "InvalidAccountField";
     }
     return "Unknown";
 }

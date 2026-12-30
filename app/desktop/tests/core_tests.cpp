@@ -55,7 +55,6 @@ void run_tests() {
         aus::desktop::application::generate_totp(sha1_secret, 59, settings);
     expect(result.ok(), "SHA-1 result status");
     expect(result.otp == "94287082", "SHA-1 RFC 6238 vector");
-    expect(result.base32 == "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "SHA-1 Base32");
 
     settings.period_seconds = 0;
     const auto invalid_period =
