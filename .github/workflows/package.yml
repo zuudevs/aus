@@ -2,69 +2,208 @@ name: Package
 
 on:
   push:
-    tags: 
-      - "js/[0-9]*.[0-9]*.[0-9]*"
+    tags:
+      - "totp-v*"
+      - "desktop-v*"
   workflow_dispatch:
+    inputs:
+      release:
+        description: Artifact to build and package
+        required: true
+        type: choice
+        options:
+          - totp
+          - desktop
 
 permissions:
-  contents: read
+  contents: write
   packages: write
 
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  publish:
-    name: Build ${{ matrix.presets }} & publish to GitHub Packages
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: 
-          - windows-latest
-        presets:
-          - totp-release-x86
-          - totp-release-x64
-
+  package-totp:
+    name: Package TOTP core and @zuudevs/totp
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.release == 'totp') ||
+      (github.event_name == 'push' && startsWith(github.ref_name, 'totp-v'))
+    runs-on: windows-latest
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v7
 
-      - name: Setup Node 24 (registry GitHub Packages)
+      - name: Setup toolchain
+        uses: ./.github/actions/setup-toolchains
+
+      - name: Setup Node.js (GitHub Packages registry)
         uses: actions/setup-node@v4
         with:
           node-version: "24"
           registry-url: "https://npm.pkg.github.com"
           scope: "@zuudevs"
 
-      - name: Setup toolchain
-        uses: ./.github/actions/setup-toolchains
-
-      - name: Configure totp
+      - name: Validate version files and tag
         shell: pwsh
-        run: cmake --preset ${{ matrix.presets }}
+        run: |
+          python tools/version/check.py
+          if ("${{ github.event_name }}" -eq "push") {
+            python tools/version/check.py --tag "${{ github.ref_name }}"
+          }
 
-      - name: Build wasm64 core
+      - name: Build WASM release
         shell: pwsh
-        run: cmake --build build/${{ matrix.presets }}
+        run: cmake --workflow --preset workflow-totp-wasm-release
 
       - name: Verify artifact
         shell: pwsh
         working-directory: libs/totp/bindings/js
         run: |
-          $wasmPath = "wasm/totp.wasm"
-          if (-not (Test-Path -LiteralPath $wasmPath -PathType Leaf)) {
-            throw "Missing artifact: $wasmPath"
+          $wasmPath = "src/wasm/totp.wasm"
+          $versionPath = "src/version.js"
+          foreach ($path in @($wasmPath, $versionPath)) {
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+              throw "Missing generated artifact: $path"
+            }
           }
           $size = (Get-Item -LiteralPath $wasmPath).Length
-          Write-Host "artifact size: $size bytes"
+          Write-Host "totp.wasm size: $size bytes"
           Get-FileHash -LiteralPath $wasmPath -Algorithm SHA256 | Format-List
 
-      - name: Smoke test the public API
+      - name: Run JavaScript conformance and version tests
+        working-directory: libs/totp/bindings/js
+        shell: pwsh
+        run: node --test tests/totp.test.js tests/version.test.js
+
+      - name: Pack npm package
         shell: pwsh
         working-directory: libs/totp/bindings/js
-        run: node "tests/totp.test.js"
+        run: |
+          $outDir = Join-Path "${{ github.workspace }}" "dist/totp"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          npm pack --pack-destination $outDir
+          Get-ChildItem -LiteralPath $outDir
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: totp-npm-package
+          path: dist/totp/*.tgz
+          if-no-files-found: error
 
       - name: Publish to GitHub Packages
+        if: github.event_name == 'push'
+        working-directory: libs/totp/bindings/js
         shell: pwsh
-        working-directory: bindings/js
         run: npm publish --access public
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.PUBLISH_PACKAGE_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.PUBLISH_PACKAGE_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Attach package to GitHub release
+        if: github.event_name == 'push'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $asset = Get-ChildItem -Path "dist/totp/*.tgz" | Select-Object -First 1
+          if (-not $asset) {
+            throw "No npm package tarball was produced"
+          }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag $asset.FullName --title "TOTP $tag" --generate-notes
+          } else {
+            gh release upload $tag $asset.FullName --clobber
+          }
+
+  package-desktop:
+    name: Package desktop (Windows x64)
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.release == 'desktop') ||
+      (github.event_name == 'push' && startsWith(github.ref_name, 'desktop-v'))
+    runs-on: windows-latest
+    env:
+      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/.vcpkg-cache,readwrite"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Cache vcpkg binary packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-
+
+      - name: Setup toolchain
+        uses: ./.github/actions/setup-toolchains
+
+      - name: Install Python dependencies
+        shell: pwsh
+        run: python -m pip install -r requirements.txt
+
+      - name: Validate version files and tag
+        shell: pwsh
+        run: |
+          python tools/version/check.py
+          if ("${{ github.event_name }}" -eq "push") {
+            python tools/version/check.py --tag "${{ github.ref_name }}"
+          }
+
+      - name: Build desktop release
+        shell: pwsh
+        run: cmake --workflow --preset workflow-desktop-release-x64
+
+      - name: Stage and archive desktop artifact
+        shell: pwsh
+        run: |
+          $version = (Get-Content -LiteralPath "app/desktop/VERSION" -Raw).Trim()
+          $buildDir = "build/desktop-release-x64/app/desktop"
+          foreach ($required in @("Aus.exe", "totp.dll", "SDL3.dll", "assets/fonts", "assets/images/atlas.svg")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $buildDir $required))) {
+              throw "Missing desktop build output: $required"
+            }
+          }
+          $stage = "dist/desktop/Aus-$version-windows-x64"
+          if (Test-Path -LiteralPath $stage) {
+            Remove-Item -LiteralPath $stage -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item -LiteralPath (Join-Path $buildDir "Aus.exe") -Destination $stage -Force
+          Copy-Item -Path (Join-Path $buildDir "*.dll") -Destination $stage -Force
+          Copy-Item -LiteralPath (Join-Path $buildDir "assets") -Destination $stage -Recurse -Force
+          $stageFiles = Get-ChildItem -LiteralPath $stage -Recurse -File
+          if (-not ($stageFiles | Where-Object { $_.Extension -eq ".dll" })) {
+            throw "No runtime DLLs were staged for the desktop artifact"
+          }
+          $zipPath = "dist/desktop/Aus-$version-windows-x64.zip"
+          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zipPath -Force
+          Get-FileHash -LiteralPath $zipPath -Algorithm SHA256 | Format-List
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aus-desktop-windows-x64
+          path: dist/desktop/Aus-*-windows-x64.zip
+          if-no-files-found: error
+
+      - name: Attach desktop archive to GitHub release
+        if: github.event_name == 'push'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $asset = Get-ChildItem -Path "dist/desktop/Aus-*-windows-x64.zip" | Select-Object -First 1
+          if (-not $asset) {
+            throw "No desktop archive was produced"
+          }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag $asset.FullName --title "Aus $tag" --generate-notes
+          } else {
+            gh release upload $tag $asset.FullName --clobber
+          }
