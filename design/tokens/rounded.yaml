@@ -1,0 +1,6 @@
+small: 4px
+default: 8px
+medium: 12px
+large: 16px
+extra-large: 24px
+full: 9999px

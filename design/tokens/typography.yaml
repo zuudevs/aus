@@ -1,0 +1,54 @@
+headline-lg:
+  fontFamily: "Alata"
+  fontSize: 28px
+  fontWeight: 400
+  lineHeight: 36px
+  letterSpacing: -0.4px
+headline-md:
+  fontFamily: "Alata"
+  fontSize: 20px
+  fontWeight: 400
+  lineHeight: 28px
+  letterSpacing: -0.2px
+title-md:
+  fontFamily: "Instrument Sans"
+  fontSize: 16px
+  fontWeight: 600
+  lineHeight: 22px
+  letterSpacing: -0.1px
+body-md:
+  fontFamily: "Instrument Sans"
+  fontSize: 14px
+  fontWeight: 400
+  lineHeight: 20px
+  letterSpacing: 0px
+body-sm:
+  fontFamily: "Instrument Sans"
+  fontSize: 12px
+  fontWeight: 400
+  lineHeight: 16px
+  letterSpacing: 0.1px
+label-lg:
+  fontFamily: "Instrument Sans"
+  fontSize: 14px
+  fontWeight: 500
+  lineHeight: 20px
+  letterSpacing: 0.1px
+label-sm:
+  fontFamily: "Instrument Sans"
+  fontSize: 12px
+  fontWeight: 500
+  lineHeight: 16px
+  letterSpacing: 0.2px
+mono-lg:
+  fontFamily: "Spline Sans Mono"
+  fontSize: 28px
+  fontWeight: 600
+  lineHeight: 34px
+  letterSpacing: 2px
+mono-sm:
+  fontFamily: "Spline Sans Mono"
+  fontSize: 13px
+  fontWeight: 500
+  lineHeight: 18px
+  letterSpacing: 0.5px
