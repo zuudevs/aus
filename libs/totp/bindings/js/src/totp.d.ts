@@ -1,3 +1,9 @@
+/** SemVer of the bundled TOTP core (`libs/totp/VERSION`). */
+export const TOTP_CORE_VERSION: string;
+
+/** C ABI version of the bundled TOTP core (`libs/totp/ABI_VERSION`). */
+export const TOTP_ABI_VERSION: number;
+
 export interface TOTPOptions {
 	/** Unix timestamp in seconds (default: current time). */
 	time?: number;

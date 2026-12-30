@@ -1,0 +1,17 @@
+// Generated from libs/totp/VERSION and libs/totp/ABI_VERSION by CMake.
+// Do not edit the generated copy in the build directory.
+#pragma once
+
+#define TOTP_VERSION_MAJOR @TOTP_VERSION_MAJOR@
+#define TOTP_VERSION_MINOR @TOTP_VERSION_MINOR@
+#define TOTP_VERSION_PATCH @TOTP_VERSION_PATCH@
+#define TOTP_VERSION_STRING "@TOTP_VERSION@"
+
+#define TOTP_MAKE_VERSION(major, minor, patch) \
+    (((major) << 16) | ((minor) << 8) | (patch))
+#define TOTP_VERSION_CHECK(major, minor, patch) \
+    TOTP_MAKE_VERSION((major), (minor), (patch))
+
+#define TOTP_VERSION TOTP_MAKE_VERSION( \
+    TOTP_VERSION_MAJOR, TOTP_VERSION_MINOR, TOTP_VERSION_PATCH)
+#define TOTP_ABI_VERSION @TOTP_ABI_VERSION@

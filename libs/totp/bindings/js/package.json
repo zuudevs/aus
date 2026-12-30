@@ -9,10 +9,14 @@
     }
   },
   "files": [
-    "src"
+    "src/totp.js",
+    "src/totp.d.ts",
+    "src/version.js",
+    "src/wasm/totp.wasm"
   ],
   "scripts": {
-    "test": "node --test tests/totp.test.js",
+    "test": "node --test tests/totp.test.js tests/version.test.js",
+    "test:version": "node --test tests/version.test.js",
     "bench": "node tests/bench.js"
   }
 }

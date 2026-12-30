@@ -1,0 +1,4 @@
+// Generated from libs/totp/VERSION and libs/totp/ABI_VERSION by CMake.
+// Do not edit the generated copy in the source tree.
+export const TOTP_CORE_VERSION = "@TOTP_VERSION@";
+export const TOTP_ABI_VERSION = @TOTP_ABI_VERSION@;

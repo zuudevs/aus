@@ -1,3 +1,7 @@
+import { TOTP_ABI_VERSION, TOTP_CORE_VERSION } from "./version.js";
+
+export { TOTP_ABI_VERSION, TOTP_CORE_VERSION };
+
 /** @brief Byte layout constants matching `struct TOTPSlot` (184 bytes) in `totp.cpp`. */
 const SLOT_RAW_SECRET_OFFSET = 0;
 const SLOT_RAW_SECRET_SIZE   = 64;

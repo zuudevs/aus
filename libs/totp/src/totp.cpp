@@ -22,8 +22,6 @@ using byte_t   = unsigned char;
 using uint32_t = unsigned int;
 using uint64_t = unsigned long long;
 
-#if TOTP >= 20261221
-
 /* ============================================================================
  * Common Bitwise & Endianness Helpers
  * ========================================================================= */
@@ -2140,5 +2138,3 @@ TOTP_API TOTPSlot *GetLinearMemoryPtr() noexcept {
 TOTP_API size_t GetLinearMemorySize() noexcept {
     return sizeof(TOTPSlot);
 }
-
-#endif // TOTP_VERSION >= 20261221
