@@ -51,18 +51,17 @@ VaultResult<std::vector<std::uint8_t>> FileVaultStore::read() const {
         if (error) {
             return std::unexpected(make_error(
                 VaultErrorCode::IoError,
-                "Failed to inspect vault path: " + error.message()
+                "Failed to inspect file path: " + error.message()
             ));
         }
-        return std::unexpected(make_error(
-            VaultErrorCode::VaultNotFound,
-            "Vault file does not exist."
-        ));
+        return std::unexpected(
+            make_error(VaultErrorCode::VaultNotFound, "File does not exist.")
+        );
     }
     if (error) {
         return std::unexpected(make_error(
             VaultErrorCode::IoError,
-            "Failed to inspect vault path: " + error.message()
+            "Failed to inspect file path: " + error.message()
         ));
     }
 
@@ -70,29 +69,28 @@ VaultResult<std::vector<std::uint8_t>> FileVaultStore::read() const {
     if (!input.is_open()) {
         return std::unexpected(make_error(
             VaultErrorCode::IoError,
-            "Failed to open vault file for reading."
+            "Failed to open file for reading."
         ));
     }
 
     const std::streampos end_position = input.tellg();
     if (end_position < 0) {
-        return std::unexpected(make_error(
-            VaultErrorCode::IoError,
-            "Failed to read vault file size."
-        ));
+        return std::unexpected(
+            make_error(VaultErrorCode::IoError, "Failed to read file size.")
+        );
     }
     const auto size = static_cast<std::uintmax_t>(end_position);
     if (size > kMaxContainerBytes) {
         return std::unexpected(make_error(
             VaultErrorCode::InvalidFormat,
-            "Vault file is larger than the supported maximum."
+            "File is larger than the supported maximum."
         ));
     }
 
     input.seekg(0, std::ios::beg);
     if (!input) {
         return std::unexpected(
-            make_error(VaultErrorCode::IoError, "Failed to seek vault file.")
+            make_error(VaultErrorCode::IoError, "Failed to seek file.")
         );
     }
 
@@ -106,7 +104,7 @@ VaultResult<std::vector<std::uint8_t>> FileVaultStore::read() const {
             input.gcount() != static_cast<std::streamsize>(bytes.size())) {
             return std::unexpected(make_error(
                 VaultErrorCode::IoError,
-                "Failed to read the complete vault file."
+                "Failed to read the complete file."
             ));
         }
     }
@@ -117,13 +115,13 @@ VaultResult<void>
 FileVaultStore::write_atomic(std::span<const std::uint8_t> bytes) const {
     if (path_.empty()) {
         return std::unexpected(
-            make_error(VaultErrorCode::InvalidArgument, "Vault path is empty.")
+            make_error(VaultErrorCode::InvalidArgument, "File path is empty.")
         );
     }
     if (bytes.size() > kMaxContainerBytes) {
         return std::unexpected(make_error(
             VaultErrorCode::InvalidArgument,
-            "Vault data is larger than the supported maximum."
+            "File data is larger than the supported maximum."
         ));
     }
 
@@ -136,7 +134,8 @@ FileVaultStore::write_atomic(std::span<const std::uint8_t> bytes) const {
         if (directory_error) {
             return std::unexpected(make_error(
                 VaultErrorCode::IoError,
-                "Failed to create vault directory: " + directory_error.message()
+                "Failed to create parent directory: " +
+                    directory_error.message()
             ));
         }
     }
@@ -148,7 +147,7 @@ FileVaultStore::write_atomic(std::span<const std::uint8_t> bytes) const {
     if (!output.is_open()) {
         return std::unexpected(make_error(
             VaultErrorCode::IoError,
-            "Failed to open temporary vault file for writing."
+            "Failed to open temporary file for writing."
         ));
     }
     if (!bytes.empty()) {
@@ -163,7 +162,7 @@ FileVaultStore::write_atomic(std::span<const std::uint8_t> bytes) const {
         remove_quietly(temp_path);
         return std::unexpected(make_error(
             VaultErrorCode::IoError,
-            "Failed to write temporary vault file."
+            "Failed to write temporary file."
         ));
     }
 
@@ -185,7 +184,7 @@ FileVaultStore::write_atomic(std::span<const std::uint8_t> bytes) const {
         remove_quietly(temp_path);
         return std::unexpected(make_error(
             VaultErrorCode::IoError,
-            "Failed to replace vault file (Windows error " +
+            "Failed to replace file (Windows error " +
                 std::to_string(error_code) + ")."
         ));
     }
@@ -196,7 +195,7 @@ FileVaultStore::write_atomic(std::span<const std::uint8_t> bytes) const {
         remove_quietly(temp_path);
         return std::unexpected(make_error(
             VaultErrorCode::IoError,
-            "Failed to replace vault file: " + rename_error.message()
+            "Failed to replace file: " + rename_error.message()
         ));
     }
 #endif

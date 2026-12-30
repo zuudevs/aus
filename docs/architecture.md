@@ -39,7 +39,7 @@ CMakeLists.txt (options: AUS_BUILD_TOTP, AUS_DESKTOP_BUILD, AUS_BUILD_TESTS)
 
 | Target | Source | Responsibility | Depends on |
 | --- | --- | --- | --- |
-| `aus_desktop_core` | `src/domain/`, `src/application/` (headers in `include/aus/desktop/`) | Domain types (`TotpAccount`, `TotpSettings`, `TotpAlgorithm`, `SecureBytes`, `VaultData`) and use cases (`generate_totp`, `TotpRuntime`, Base32, account service, vault crypto/codec/store/service) | TOTP C ABI, `libsodium`, `yyjson` |
+| `aus_desktop_core` | `src/domain/`, `src/application/` (headers in `include/aus/desktop/`) | Domain types (`TotpAccount`, `TotpSettings`, `TotpAlgorithm`, `SecureBytes`, `VaultData`) and use cases (`generate_totp`, `TotpRuntime`, Base32, account service, vault crypto/codec/store/service, backup service) | TOTP C ABI, `libsodium`, `yyjson` |
 | `aus_desktop_ui` | `src/ui/` | SDL3 platform/window adaptor, rendering, themes, asset loading | `aus_desktop_core`, SDL3, generated `vars/*` headers |
 | `Aus` | `src/main.cpp` | Composition root; calls `aus::desktop::ui::run()` | `aus_desktop_ui` |
 
@@ -98,6 +98,29 @@ and nonces, codec validation, and auto-lock behavior.
   cover Base32 validation, RFC 6238 vectors, account CRUD/search,
   fault-injected atomic persistence, lock behavior, and deterministic TOTP
   countdown and rollover boundaries.
+
+## Encrypted backup
+
+- `application/backup_service.*` exports the unlocked vault as a `AUSB`
+  container encrypted with a separate backup password. Export requires the
+  backup password to be non-empty and confirmed, uses a fresh random salt and
+  nonce on every export, and validates the vault data before writing.
+- `BackupService::read_bytes` / `read_file` decrypt and validate a backup
+  without changing the current vault. `import_bytes` / `import_from_file`
+  require an unlocked vault, fully decrypt and validate the backup first, then
+  replace the vault data through `VaultService::commit`, which re-encrypts under
+  the current master key and writes atomically. Wrong passwords, tampering,
+  truncation, unsupported versions, invalid payloads, or write failures leave
+  vault memory and disk unchanged.
+- `vault_validation.*` (internal) centralizes UTF-8, text-field, TOTP settings,
+  secret-length, and unique-ID validation shared by the account service and
+  backup service.
+- Tests in `app/desktop/tests/backup_tests.cpp` (CTest `desktop.backup`) cover
+  password confirmation, independent backup passwords, fresh salts and nonces,
+  plaintext-absence scans, round-trip field preservation including Unicode
+  labels, wrong password/tamper/truncation rejections, transactional
+  replacement with injected write failures, file import/export, and
+  authenticated invalid payload rejection.
 
 ## Code generation pipeline
 
@@ -160,6 +183,7 @@ for the full policy.
 | Desktop core | `app/desktop/tests/core_tests.cpp` | CTest `desktop.core` |
 | Desktop vault | `app/desktop/tests/vault_tests.cpp` | CTest `desktop.vault` |
 | Desktop accounts/TOTP | `app/desktop/tests/account_tests.cpp` | CTest `desktop.accounts` |
+| Desktop backup | `app/desktop/tests/backup_tests.cpp` | CTest `desktop.backup` |
 | Tooling | `tools/*/tests/` | `python -m unittest discover -s tools -t . -p "test_*.py"` |
 | Formatting / static analysis | `format_check` and `tidy` targets | clang-format, clang-tidy |
 

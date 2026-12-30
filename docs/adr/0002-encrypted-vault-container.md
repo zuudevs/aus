@@ -80,6 +80,15 @@ fails authentication. Containers must be between the header size and 64 MiB.
 - Auto-lock uses an injectable `std::chrono::steady_clock` source. A timeout of
   zero disables auto-lock. A backwards clock jump resets the idle baseline
   instead of locking immediately.
+- Backup export requires an unlocked vault, a non-empty backup password, and a
+  matching confirmation. Each export derives a key from the backup password
+  with a new random salt and obtains a fresh nonce from `seal_container`,
+  writing an `AUSB` container atomically. The backup password is independent of
+  the master password.
+- Backup import decrypts and validates the container and payload before any
+  vault mutation. A valid import is committed through `VaultService::commit`,
+  which re-encrypts the replacement data under the current vault key and
+  replaces the vault file atomically; failures leave memory and disk unchanged.
 
 ### Threat model and limitations
 

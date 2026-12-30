@@ -120,6 +120,7 @@ add_custom_target(aus_desktop_codegen
 
 add_library(aus_desktop_core STATIC
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/application/account_service.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/application/backup_service.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/application/base32.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/application/file_vault_store.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/application/generate_totp.cpp"
@@ -128,6 +129,7 @@ add_library(aus_desktop_core STATIC
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/application/vault_crypto.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/application/vault_error.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/application/vault_service.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/application/vault_validation.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/domain/secure_bytes.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/domain/vault_data.cpp"
 )
@@ -238,6 +240,14 @@ if(AUS_BUILD_TESTS)
 	aus_desktop_enable_warnings(aus_desktop_account_tests)
 	aus_desktop_copy_runtime_dlls(aus_desktop_account_tests)
 	add_test(NAME desktop.accounts COMMAND aus_desktop_account_tests)
+
+	add_executable(aus_desktop_backup_tests
+		"${CMAKE_CURRENT_SOURCE_DIR}/tests/backup_tests.cpp"
+	)
+	target_link_libraries(aus_desktop_backup_tests PRIVATE aus_desktop_core)
+	aus_desktop_enable_warnings(aus_desktop_backup_tests)
+	aus_desktop_copy_runtime_dlls(aus_desktop_backup_tests)
+	add_test(NAME desktop.backup COMMAND aus_desktop_backup_tests)
 endif()
 
 message(STATUS "Desktop version: ${AUS_DESKTOP_VERSION}")
