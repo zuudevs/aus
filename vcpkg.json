@@ -3,8 +3,10 @@
 	"name": "aus",
 	"version": "0.0.0",
 	"dependencies": [
+		"libsodium",
 		"sdl3",
 		"sdl3-image",
-		"sdl3-ttf"
+		"sdl3-ttf",
+		"yyjson"
 	]
 }

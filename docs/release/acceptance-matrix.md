@@ -39,12 +39,12 @@ fix or written waiver.
 
 | ID | Area | Requirement | Verification | Status |
 | --- | --- | --- | --- | --- |
-| VLT-01 | Vault | Create a local encrypted vault protected by a master password; no plaintext secret is written to disk | Inspect created files; automated check that secret bytes are absent from disk files | Not started |
-| VLT-02 | Vault | Unlock with the correct password; wrong password fails with a clear error and leaves the vault unchanged | Unit + integration tests; manual UI check | Not started |
-| VLT-03 | Vault | Key derivation uses a memory-hard KDF with a unique random salt per vault and stored parameters | KDF parameter inspection; vector tests; distinct-salt test | Not started |
-| VLT-04 | Vault | Vault payload is protected with authenticated encryption; tampering or truncation is detected | Tamper tests (flip/truncate bytes) return authentication failure | Not started |
-| VLT-05 | Vault | Locking (manual and inactivity auto-lock) clears derived keys and plaintext secrets from memory as far as practical and re-prompts on next access | Code review; lock/unlock behaviour tests | Not started |
-| VLT-06 | Vault | Vault file format carries a format version; unsupported versions fail closed without data loss | Version header tests; future-version rejection test | Not started |
+| VLT-01 | Vault | Create a local encrypted vault protected by a master password; no plaintext secret is written to disk | Inspect created files; automated check that secret bytes are absent from disk files | Implemented; remote CI and UI pending |
+| VLT-02 | Vault | Unlock with the correct password; wrong password fails with a clear error and leaves the vault unchanged | Unit + integration tests; manual UI check | Implemented; remote CI and UI pending |
+| VLT-03 | Vault | Key derivation uses a memory-hard KDF with a unique random salt per vault and stored parameters | KDF parameter inspection; vector tests; distinct-salt test | Implemented; remote CI and UI pending |
+| VLT-04 | Vault | Vault payload is protected with authenticated encryption; tampering or truncation is detected | Tamper tests (flip/truncate bytes) return authentication failure | Implemented; remote CI and UI pending |
+| VLT-05 | Vault | Locking (manual and inactivity auto-lock) clears derived keys and plaintext secrets from memory as far as practical and re-prompts on next access | Code review; lock/unlock behaviour tests | Implemented; remote CI and UI pending |
+| VLT-06 | Vault | Vault file format carries a format version; unsupported versions fail closed without data loss | Version header tests; future-version rejection test | Implemented; remote CI and UI pending |
 
 ### Accounts
 

@@ -162,7 +162,7 @@ jobs:
         run: |
           $version = (Get-Content -LiteralPath "app/desktop/VERSION" -Raw).Trim()
           $buildDir = "build/desktop-release-x64/app/desktop"
-          foreach ($required in @("Aus.exe", "totp.dll", "SDL3.dll", "assets/fonts", "assets/images/atlas.svg")) {
+          foreach ($required in @("Aus.exe", "totp.dll", "SDL3.dll", "yyjson.dll", "assets/fonts", "assets/images/atlas.svg")) {
             if (-not (Test-Path -LiteralPath (Join-Path $buildDir $required))) {
               throw "Missing desktop build output: $required"
             }

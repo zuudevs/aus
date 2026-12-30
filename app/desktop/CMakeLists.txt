@@ -24,6 +24,8 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 find_package(SDL3 CONFIG REQUIRED)
 find_package(SDL3_ttf CONFIG REQUIRED)
 find_package(SDL3_image CONFIG REQUIRED)
+find_package(unofficial-sodium CONFIG REQUIRED)
+find_package(yyjson CONFIG REQUIRED)
 
 set(AUS_ASSETS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/assets")
 set(AUS_TOKENS_DIR "${CMAKE_SOURCE_DIR}/design/tokens")
@@ -117,7 +119,13 @@ add_custom_target(aus_desktop_codegen
 )
 
 add_library(aus_desktop_core STATIC
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/application/file_vault_store.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/application/generate_totp.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/application/vault_codec.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/application/vault_crypto.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/application/vault_error.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/application/vault_service.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/domain/secure_bytes.cpp"
 )
 
 target_include_directories(aus_desktop_core
@@ -127,7 +135,12 @@ target_include_directories(aus_desktop_core
 )
 
 target_compile_features(aus_desktop_core PUBLIC cxx_std_23)
-target_link_libraries(aus_desktop_core PRIVATE TOTP)
+target_link_libraries(aus_desktop_core
+	PRIVATE
+		TOTP
+		unofficial-sodium::sodium
+		yyjson::yyjson
+)
 
 add_library(aus_desktop_ui STATIC
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/application.cpp"
@@ -205,6 +218,14 @@ if(AUS_BUILD_TESTS)
 	aus_desktop_enable_warnings(aus_desktop_core_tests)
 	aus_desktop_copy_runtime_dlls(aus_desktop_core_tests)
 	add_test(NAME desktop.core COMMAND aus_desktop_core_tests)
+
+	add_executable(aus_desktop_vault_tests
+		"${CMAKE_CURRENT_SOURCE_DIR}/tests/vault_tests.cpp"
+	)
+	target_link_libraries(aus_desktop_vault_tests PRIVATE aus_desktop_core)
+	aus_desktop_enable_warnings(aus_desktop_vault_tests)
+	aus_desktop_copy_runtime_dlls(aus_desktop_vault_tests)
+	add_test(NAME desktop.vault COMMAND aus_desktop_vault_tests)
 endif()
 
 message(STATUS "Desktop version: ${AUS_DESKTOP_VERSION}")
