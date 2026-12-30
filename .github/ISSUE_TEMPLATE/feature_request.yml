@@ -1,0 +1,87 @@
+name: Feature or task
+description: Propose a feature, improvement, or engineering task
+title: "[Feature]: "
+labels:
+  - type:feature
+  - needs:triage
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this template for features and engineering tasks. For defects use
+        the Bug report template. Remember that vault, backup, and TOTP flows
+        must stay local-first (docs/adr/0001-local-first.md).
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or motivation
+      description: What user or engineering problem does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behaviour, interfaces, or implementation approach.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - TOTP
+        - Desktop
+        - Web
+        - Mobile
+        - Packaging
+        - Infra
+        - Docs
+    validations:
+      required: true
+  - type: dropdown
+    id: type
+    attributes:
+      label: Work type
+      options:
+        - Feature
+        - Task
+        - Spike
+    validations:
+      required: true
+  - type: dropdown
+    id: release
+    attributes:
+      label: Target release
+      options:
+        - MVP
+        - Post-MVP
+        - Backlog
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Concrete, testable conditions for completion. Mention acceptance-matrix IDs when relevant.
+      placeholder: |
+        - [ ] ...
+        - [ ] ...
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Alternatives, risks, or notes
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: This proposal does not require a server for core functionality.
+          required: false
+        - label: I searched existing issues and did not find a duplicate.
+          required: false

@@ -1,0 +1,120 @@
+name: Bug report
+description: Report a defect in the TOTP core, JavaScript binding, desktop app, build, or tooling
+title: "[Bug]: "
+labels:
+  - type:bug
+  - needs:triage
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a defect. Do not paste TOTP secrets, master
+        passwords, or backup file contents. Redact tokens and vault data from
+        logs before attaching them.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: A short description of the defect.
+      placeholder: What went wrong?
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - TOTP
+        - Desktop
+        - Web
+        - Mobile
+        - Packaging
+        - Infra
+        - Docs
+    validations:
+      required: true
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Proposed severity
+      description: See docs/release/severity-and-gates.md; maintainers may adjust during triage.
+      options:
+        - Blocker
+        - Critical
+        - Major
+        - Minor
+        - Trivial
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version / commit
+      description: Artifact version (e.g. totp-v0.1.0, desktop-v0.1.0) or commit SHA.
+      placeholder: desktop-v0.1.0 (abc1234)
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Exact steps, commands, or inputs.
+      placeholder: |
+        1. Run ...
+        2. Click ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: Include error messages without secrets or vault data.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS version, compiler, CMake preset, Node/Python versions as relevant.
+      placeholder: Windows 11 x64, clang 23.1.2, desktop-release-x64, Node 24
+    validations:
+      required: true
+  - type: dropdown
+    id: acceptance
+    attributes:
+      label: Affected acceptance-matrix requirement
+      description: Optional. See docs/release/acceptance-matrix.md.
+      options:
+        - Not sure
+        - FND (Foundation)
+        - VLT (Vault)
+        - ACC (Accounts)
+        - TOTP
+        - BAK (Backup)
+        - UX (Desktop)
+        - QLT (Quality/Security/Packaging)
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Redact secrets, passwords, and vault contents.
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I did not include any secret, password, or unredacted vault data in this report.
+          required: true
+        - label: I searched existing issues and did not find a duplicate.
+          required: false
