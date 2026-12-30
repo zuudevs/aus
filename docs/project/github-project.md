@@ -1,9 +1,9 @@
-# GitHub Project setup
+# GitHub delivery project
 
-The delivery plan lives in a GitHub Project so that features, defects, and
-release readiness can be tracked in one place. The declarative configuration
-is stored in [`tools/github/project-config.json`](../../tools/github/project-config.json)
-so the layout can be recreated or reviewed without relying on screenshots.
+Delivery work is tracked in the linked GitHub Project
+[`Aus Delivery`](https://github.com/users/zuudevs/projects/7) (project number 7
+under `zuudevs`, linked to this repository). It is the single place to see
+features, defects, and release readiness.
 
 ## Fields
 
@@ -11,30 +11,34 @@ so the layout can be recreated or reviewed without relying on screenshots.
 | --- | --- | --- |
 | `Status` | Single select | `Backlog`, `Todo`, `In progress`, `Review`, `Done` |
 | `Area` | Single select | `TOTP`, `Desktop`, `Web`, `Mobile`, `Packaging`, `Infra`, `Docs` |
-| `Type` | Single select | `Feature`, `Defect`, `Task`, `Spike` |
+| `Work type` | Single select | `Feature`, `Defect`, `Task`, `Spike` |
 | `Severity` | Single select | `Blocker`, `Critical`, `Major`, `Minor`, `Trivial` |
 | `Release` | Single select | `MVP`, `Post-MVP`, `Backlog` |
 | `Target date` | Date | — |
 
-`Severity` uses the same values as
-[the severity and release gates](../release/severity-and-gates.md). Issues
-should also carry the matching label (`severity:*`) so the issue list and the
-project stay consistent.
+`Work type` is used instead of `Type` because GitHub reserves the `Type` field
+name for issue types. `Severity` uses the same values as
+[the severity and release gates](../release/severity-and-gates.md). Issues also
+carry the matching label (`severity:*`) so the issue list and the project stay
+consistent.
 
 ## Views
 
-| View | Layout | Group / filter | Purpose |
+| View | Layout | Filter / grouping | Purpose |
 | --- | --- | --- | --- |
 | `Board` | Board | Group by `Status` | Daily flow of work |
-| `Open Defects by Severity` | Table | `is:open type:Defect`, group by `Severity` | Release gate review |
-| `Progress per Area` | Table | Group by `Area` | See which part of the repo is moving |
-| `MVP Readiness` | Table | Filter `release:MVP` | Everything required for the first functional release |
-| `Blocked` | Table | Filter `label:status:blocked` | Items waiting on an external decision or fix |
-| `Throughput` | Roadmap | Group by `Target date` | Trend over time / schedule |
+| `Open Defects by Severity` | Table | `is:open label:type:bug`; group by `Severity` in view settings | Release gate review |
+| `Progress per Area` | Table | Group by `Area` in view settings | See which part of the repo is moving |
+| `MVP Readiness` | Table | `label:"release:mvp"` | Everything required for the first functional release |
+| `Blocked` | Table | `label:status:blocked` | Items waiting on an external decision or fix |
+| `Throughput` | Roadmap | Use `Target date` in view settings | Trend over time / schedule |
+
+The views exist in the project. Grouping, sorting, and date-field selection for
+the roadmap can be adjusted from each view's settings in the GitHub UI.
 
 ## Labels
 
-The configuration lists the recommended label palette:
+The repository uses this label palette:
 
 - `area:totp`, `area:desktop`, `area:web`, `area:mobile`, `area:packaging`,
   `area:infra`, `area:docs`
@@ -50,39 +54,13 @@ Triage is manual until the board is stable:
 
 1. New issues enter with `needs:triage` and are not assigned a milestone or
    `Release` value yet.
-2. At triage, set `Area`, `Type`, `Severity`, `Release`, and `Target date` (if
-   known), then remove `needs:triage`.
+2. At triage, set `Area`, `Work type`, `Severity`, `Release`, and
+   `Target date` (if known), then remove `needs:triage`.
 3. Add the issue to the project; it lands in `Backlog` or `Todo`.
 4. Items that cannot progress get `status:blocked` with a comment explaining
    the blocker.
 5. Release managers review `Open Defects by Severity` and `MVP Readiness`
    before cutting a tag (see [release checklist](../release/checklist.md)).
-
-## Creating or recreating the project
-
-The project is not provisioned from CI. Create it once in the
-`zuudevs` organization/account and keep it updated from the repository's
-Issues/PRs.
-
-1. Ensure the GitHub CLI has project scope:
-
-   ```powershell
-   gh auth refresh -s project,read:project
-   ```
-
-2. Create the project titled `Aus Delivery` (private or public according to
-   repository visibility), using the field and view definitions above from
-   `tools/github/project-config.json`.
-
-3. Add repository issues and pull requests: in the project, use
-   **Add item → From repository** (or the issue sidebar **Projects** field).
-
-4. Create the labels listed above in the repository settings
-   (**Issues → Labels**) so templates and triage can apply them.
-
-> The `gh` CLI in this workspace currently lacks `read:project`, so the live
-> project has not been created automatically. The JSON file is the source of
-> truth for its configuration.
 
 ## Issue and PR conventions
 

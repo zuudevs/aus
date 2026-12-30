@@ -5,10 +5,10 @@ TOTP core library with native and WebAssembly targets, a JavaScript binding, and
 the early Windows desktop application shell. Everything runs locally; nothing
 is sent to a server.
 
-The repository is currently in the foundation phase: build, versioning,
+The Phase 1 foundation is complete and verified in CI: build, versioning,
 design-token code generation, tests, CI, and release packaging are in place.
 Vault encryption, unlock, account management, encrypted backup import/export,
-and the functional desktop UI are the next milestone. See the
+and the functional desktop UI are the Phase 2 milestone. See the
 [acceptance matrix](docs/release/acceptance-matrix.md) for the MVP scope.
 
 ## Repository layout
@@ -20,10 +20,10 @@ and the functional desktop UI are the next milestone. See the
 | `app/desktop/` | Windows desktop application: `aus_desktop_core`, `aus_desktop_ui`, `Aus` executable |
 | `app/web/`, `app/mobile/` | Reserved for future platform targets |
 | `design/tokens/` | Source design tokens (colors, spacing, rounded, typography, motion) |
-| `design/prototypes/` | Static design prototype/reference (not part of the build) |
+| `design/prototypes/` | Static desktop, web, and mobile prototypes (not part of the build) |
 | `tools/` | Deterministic code generators and version validation scripts |
 | `cmake/modules/` | CMake options, clang-format and clang-tidy integration |
-| `docs/` | Architecture, versioning, ADRs, release policy, project setup |
+| `docs/` | Architecture, versioning, ADRs, release policy, project workflow |
 
 ## Requirements
 
@@ -80,7 +80,7 @@ the build.
 - [Release acceptance matrix](docs/release/acceptance-matrix.md)
 - [Severity and release gates](docs/release/severity-and-gates.md)
 - [Release checklist](docs/release/checklist.md)
-- [GitHub Project setup](docs/project/github-project.md)
+- [GitHub delivery project](docs/project/github-project.md)
 - [Performance measurement policy](docs/performance.md)
 
 ## License
