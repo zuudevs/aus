@@ -8,11 +8,17 @@
 #include "sdl_renderer.hpp"
 
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_dialog.h>
 #include <SDL3_ttf/SDL_ttf.h>
 
+#include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <mutex>
 #include <string>
+#include <utility>
+#include <vector>
 
 #ifndef AUS_DESKTOP_APP_NAME
 #define AUS_DESKTOP_APP_NAME "Aus"
@@ -46,6 +52,57 @@ KeyCode map_scancode(SDL_Scancode scancode) {
     case SDL_SCANCODE_SPACE:     return KeyCode::Space;
     default:                     return KeyCode::Unknown;
     }
+}
+
+/// One backup file-dialog filter. SDL requires the filter array to stay valid
+/// until the dialog callback fires (possibly on another thread), so this is a
+/// namespace-scope object with static storage rather than a stack temporary.
+const SDL_DialogFileFilter kBackupFilters[] = {
+    {"Aus backup (*.ausb)", "ausb"},
+};
+constexpr int kBackupFilterCount =
+    static_cast<int>(sizeof(kBackupFilters) / sizeof(kBackupFilters[0]));
+
+/// A dialog result waiting to be drained on the main thread.
+struct QueuedDialogResult {
+    std::uint64_t request_id;
+    aus::desktop::ui::FileDialogResult result;
+};
+
+/// SDL invokes the dialog callback possibly from a non-main thread, so results
+/// are parked here under a mutex and drained by the main loop, which is the
+/// only thread allowed to touch the AppModel.
+std::mutex g_dialog_mutex;
+std::vector<QueuedDialogResult> g_dialog_results;
+
+/// The request id of the dialog currently in flight. The model permits only one
+/// pending file dialog at a time and launches the next only after the previous
+/// result has been processed, so this single value is always the id the next
+/// callback should report. It is atomic because SDL may run the callback on a
+/// different thread than the one that opened the dialog.
+std::atomic<std::uint64_t> g_current_dialog_request_id{0};
+
+void SDLCALL backup_dialog_callback(
+    void *userdata,
+    const char *const *filelist,
+    int filter
+) {
+    (void)userdata;
+    (void)filter;
+    const std::uint64_t request_id = g_current_dialog_request_id.load();
+    aus::desktop::ui::FileDialogResult result;
+    if (filelist == nullptr) {
+        result.kind       = aus::desktop::ui::FileDialogResultKind::Failed;
+        const char *error = SDL_GetError();
+        result.error      = error != nullptr ? error : "File dialog failed.";
+    } else if (filelist[0] == nullptr) {
+        result.kind = aus::desktop::ui::FileDialogResultKind::Cancelled;
+    } else {
+        result.kind = aus::desktop::ui::FileDialogResultKind::Selected;
+        result.path = filelist[0];
+    }
+    std::lock_guard<std::mutex> lock(g_dialog_mutex);
+    g_dialog_results.push_back({request_id, std::move(result)});
 }
 
 } // namespace
@@ -117,6 +174,36 @@ int run() {
         const std::string owned(text);
         SDL_SetClipboardText(owned.c_str());
     });
+
+    // Bridge the model's backup flows to SDL's native file dialogs. The
+    // in-flight request id is recorded in an atomic the callback reads (the
+    // model never has two dialogs pending at once); results land on the
+    // mutex-protected queue and are drained on the main thread below.
+    model.set_file_dialog_launcher(
+        [window](std::uint64_t request_id, FileDialogKind kind) {
+            g_current_dialog_request_id.store(request_id);
+            if (kind == FileDialogKind::SaveBackup) {
+                SDL_ShowSaveFileDialog(
+                    backup_dialog_callback,
+                    nullptr,
+                    window,
+                    kBackupFilters,
+                    kBackupFilterCount,
+                    "aus-backup.ausb"
+                );
+            } else {
+                SDL_ShowOpenFileDialog(
+                    backup_dialog_callback,
+                    nullptr,
+                    window,
+                    kBackupFilters,
+                    kBackupFilterCount,
+                    nullptr,
+                    false
+                );
+            }
+        }
+    );
 
     SdlRenderer renderer;
     if (!renderer.init(sdl, asset_base)) {
@@ -205,6 +292,18 @@ int run() {
             }
             default: break;
             }
+        }
+
+        // Drain any file-dialog results the native dialog thread queued. This
+        // is the only place the model is touched off the event handlers, and
+        // it runs on the main thread, so it is safe to mutate the model here.
+        std::vector<QueuedDialogResult> drained;
+        {
+            std::lock_guard<std::mutex> lock(g_dialog_mutex);
+            drained.swap(g_dialog_results);
+        }
+        for (QueuedDialogResult &queued : drained) {
+            model.complete_file_dialog(queued.request_id, queued.result);
         }
 
         const Uint64 now = SDL_GetTicks();

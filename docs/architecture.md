@@ -202,19 +202,29 @@ The functional UI builds on the foundation as a desktop application layer
   search, masked secrets with explicit reveal, TOTP codes refreshed from
   per-account `TotpRuntime` instances with a monotonic countdown ring,
   add/edit/delete screens whose invalid input keeps the draft and shows inline
-  errors, a generic focus-ring overlay, keyboard/mouse/wheel navigation, and
-  inactivity auto-lock from any screen. Copying a code passes the raw code to an
-  injected clipboard callback and is never logged or persisted. Auto-lock and
-  lock clear session state. It owns no SDL, so the flow is unit-testable without
-  a window system.
+  errors, the encrypted backup export/import flow, the auto-lock settings
+  screen, the light/dark theme toggle, a generic focus-ring overlay,
+  keyboard/mouse/wheel navigation, and inactivity auto-lock from any screen.
+  Copying a code passes the raw code to an injected clipboard callback and is
+  never logged or persisted. Auto-lock and lock clear session state. The backup
+  flow asks the host for a file dialog through an injected launcher and consumes
+  the result through `complete_file_dialog`; a generation guard ignores stale
+  results after a lock, auto-lock, or navigation, and cancelling is not an
+  error. It owns no SDL, so every flow is unit-testable without a window system.
 - `src/ui/application.cpp`: the SDL host — window creation, the event loop that
   translates SDL events into `InputEvent`s (including wheel scrolling and Space),
-  the per-frame pipeline (auto-lock check → arrange → reset `FrameArena` →
-  update → draw → batch → render → present), asset and vault path resolution,
-  and the clipboard adapter (`SDL_SetClipboardText` confined here, injected into
-  `AppModel` as a callback).
+  the per-frame pipeline (drain dialog results → auto-lock check → arrange →
+  reset `FrameArena` → update → draw → batch → render → present), asset and
+  vault path resolution, the clipboard adapter (`SDL_SetClipboardText` confined
+  here, injected into `AppModel` as a callback), and the backup file-dialog
+  adapter (`SDL_ShowSaveFileDialog` / `SDL_ShowOpenFileDialog` with an
+  `.ausb` filter; the request id round-trips through `userdata` as an integer
+  and results are parked on a mutex queue drained on the main thread, since the
+  native callback may fire off-thread).
 
-The encrypted backup UI and theme contrast polish are the remaining part of #7.
+This completes the backup export/import UI, auto-lock settings, theme toggle,
+and contrast polish (issue #8). The release checklist's manual failure-mode
+walkthrough remains the only pending step for these flows.
 
 ## Code generation pipeline
 

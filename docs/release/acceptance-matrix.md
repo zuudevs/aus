@@ -68,19 +68,19 @@ fix or written waiver.
 
 | ID | Area | Requirement | Verification | Status |
 | --- | --- | --- | --- | --- |
-| BAK-01 | Backup | Export produces an encrypted backup file containing all vault data and accounts, protected by a user-supplied backup password with confirmation | Export tests; inspect backup bytes for plaintext secret/issuer/label absence | Implemented; remote CI and UI pending |
-| BAK-02 | Backup | Import with the correct password restores all accounts and settings identically; wrong password or tampered backup is rejected without modifying the current vault | Round-trip and negative tests; UI error checks | Implemented; remote CI and UI pending |
-| BAK-03 | Backup | Backup container is versioned, uses a unique random salt and nonce per export, and authenticates header + ciphertext | Export format tests; two-export uniqueness test; tamper tests | Implemented; remote CI and UI pending |
-| BAK-04 | Backup | Backup round-trip preserves algorithm, digits, period, issuer, label, and secrets for all supported combinations, including Unicode labels | Automated property/table tests | Implemented; remote CI and UI pending |
+| BAK-01 | Backup | Export produces an encrypted backup file containing all vault data and accounts, protected by a user-supplied backup password with confirmation | Export tests; inspect backup bytes for plaintext secret/issuer/label absence; UI export flow test | Implemented; remote CI pending |
+| BAK-02 | Backup | Import with the correct password restores all accounts and settings identically; wrong password or tampered backup is rejected without modifying the current vault | Round-trip and negative tests; UI error and replacement-confirmation tests | Implemented; remote CI pending |
+| BAK-03 | Backup | Backup container is versioned, uses a unique random salt and nonce per export, and authenticates header + ciphertext | Export format tests; two-export uniqueness test; tamper tests | Implemented; remote CI pending |
+| BAK-04 | Backup | Backup round-trip preserves algorithm, digits, period, issuer, label, and secrets for all supported combinations, including Unicode labels | Automated property/table tests | Implemented; remote CI pending |
 
 ### Desktop UX
 
 | ID | Area | Requirement | Verification | Status |
 | --- | --- | --- | --- | --- |
-| UX-01 | Desktop | Release build launches on Windows x64 without error dialogs or console errors and exits cleanly | Manual smoke test on a clean Windows x64 machine | Not started |
-| UX-02 | Desktop | Core flows (unlock, account list, add/edit/delete, backup export/import, lock) are usable with mouse and keyboard; visible focus; no clipped controls at 1280x1024 or the minimum supported window size | Manual UI checklist; keyboard-only walkthrough | Not started |
-| UX-03 | Desktop | Light and dark themes use design tokens; text contrast meets WCAG AA (4.5:1 normal, 3:1 large) | Contrast audit script/checklist; visual review | Not started |
-| UX-04 | Desktop | Errors (wrong password, invalid secret, failed backup import) are shown inline without crashing or losing edit state | Manual failure-mode tests | Not started |
+| UX-01 | Desktop | Release build launches on Windows x64 without error dialogs or console errors and exits cleanly | Manual smoke test on a clean Windows x64 machine | Not started; debug smoke test run locally |
+| UX-02 | Desktop | Core flows (unlock, account list, add/edit/delete, backup export/import, lock) are usable with mouse and keyboard; visible focus; no clipped controls at 1280x1024 or the minimum supported window size | Keyboard/pointer and window-fit tests; manual UI checklist; keyboard-only walkthrough | Implemented; manual UI walkthrough pending |
+| UX-03 | Desktop | Light and dark themes use design tokens; text contrast meets WCAG AA (4.5:1 normal, 3:1 large) | Contrast audit covering every painted text/background pair in both themes; visual review | Implemented; visual review pending |
+| UX-04 | Desktop | Errors (wrong password, invalid secret, failed backup import) are shown inline without crashing or losing edit state | Inline-error and draft-preservation tests; manual failure-mode tests | Implemented; manual failure-mode checklist pending |
 | UX-05 | Desktop | Secrets are masked by default; reveal is explicit; window title and tray/log output contain no secret values | UI masking tests; manual check; log/string inspection | Implemented; manual UI check and log review pending |
 
 ### Quality, security, and packaging
@@ -90,10 +90,10 @@ fix or written waiver.
 | QLT-01 | CI | `ci-gate` passes on the release candidate commit for all relevant areas | GitHub Actions run | Not started |
 | QLT-02 | Packaging | Release zip contains `Aus.exe`, required runtime DLLs, fonts, and atlas; extracted app runs standalone on a clean Windows x64 machine | Unzip inspection; clean-machine smoke test | Not started |
 | QLT-03 | Supply chain | No generated binaries or version-generated files are committed; dependencies remain pinned in `vcpkg.json` | `git status`/`git ls-files`; review | Not started |
-| QLT-04 | Testing | Unit/integration tests cover vault, accounts, backup, and TOTP application flows; Python tooling tests stay green | Test suite run | Not started |
+| QLT-04 | Testing | Unit/integration tests cover vault, accounts, backup, and TOTP application flows; Python tooling tests stay green | Test suite run | Implemented; remote CI pending |
 | QLT-05 | Security | Secrets never appear in logs, crash reports, or temporary files; backup and vault writes are atomic (temp file + replace) | Code review; targeted tests; manual log review | Not started |
 | QLT-06 | Performance | Any performance claim is backed by before/after measurements using the documented benchmark method | Benchmark report in PR/issue | Not started |
-| QLT-07 | Docs | User-facing README documents vault creation, unlock, backup export/import, and recovery limitations | Documentation review | Not started |
+| QLT-07 | Docs | User-facing README documents vault creation, unlock, backup export/import, and recovery limitations | Documentation review | Done |
 
 ## Explicitly out of scope for MVP
 
