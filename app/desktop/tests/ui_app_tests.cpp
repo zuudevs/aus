@@ -200,6 +200,50 @@ void test_text_field_editing() {
         field.text(),
         "masked field still holds the value"
     );
+
+    // Backspace removes a whole UTF-8 code point, not just its last byte.
+    field.clear();
+    field.insert_text("a\xC3\xA9"); // 'a' + U+00E9 (2 bytes)
+    expect_eq(3u, field.length(), "two code points stored in three bytes");
+    field.backspace();
+    expect_eq(
+        std::string_view("a"),
+        field.text(),
+        "backspace removes full two-byte code point"
+    );
+    expect_eq(1u, field.caret(), "caret lands on a code point boundary");
+
+    field.clear();
+    field.insert_text("\xE2\x98\x95x"); // U+2615 (3 bytes) + 'x'
+    field.backspace();
+    expect_eq(
+        std::string_view("\xE2\x98\x95"),
+        field.text(),
+        "backspace removes one ASCII byte after a multibyte char"
+    );
+    field.backspace();
+    expect_eq(
+        std::string_view(),
+        field.text(),
+        "backspace removes full three-byte code point"
+    );
+    expect_eq(0u, field.caret(), "caret returns to start");
+
+    // Capacity truncation never leaves a partial code point behind.
+    field.clear();
+    const std::string almost_full(ui::TextField::kMaxChars - 1, 'a');
+    field.insert_text(almost_full);
+    field.insert_text("\xC3\xA9"); // only one byte of room left
+    expect_eq(
+        ui::TextField::kMaxChars - 1,
+        field.length(),
+        "two-byte char dropped when it cannot fit whole"
+    );
+    expect_eq(
+        almost_full,
+        std::string(field.text()),
+        "stored text stays valid UTF-8 at capacity"
+    );
 }
 
 void test_text_field_draw() {
@@ -246,6 +290,24 @@ void test_text_field_draw() {
             expect(
                 list.commands()[0].text.size() == 6,
                 "two bullets (3 UTF-8 bytes each)"
+            );
+        }
+    }
+
+    // Masked multibyte text shows one bullet per code point, not per byte.
+    {
+        arena.reset();
+        ui::DrawList list(&arena, 8);
+        ui::TextField field;
+        field.set_masked(true);
+        field.insert_text("a\xC3\xA9");
+        field.arrange({0, 0, 200, 44});
+        field.draw(ui::DrawContext{.draw_list = &list});
+        expect_eq(1u, list.size(), "masked multibyte emits one text command");
+        if (list.size() == 1) {
+            expect(
+                list.commands()[0].text.size() == 6,
+                "two code points render as two bullets"
             );
         }
     }

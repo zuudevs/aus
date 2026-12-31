@@ -9,6 +9,12 @@ namespace {
 /// UTF-8 for U+2022 (bullet), used to mask secret characters.
 constexpr char kBullet[] = {'\xE2', '\x80', '\xA2'};
 
+/// True for UTF-8 continuation bytes (10xxxxxx), which never start a code
+/// point.
+bool is_utf8_continuation(char byte) noexcept {
+    return (static_cast<unsigned char>(byte) & 0xC0U) == 0x80U;
+}
+
 } // namespace
 
 // --- Label ----------------------------------------------------------------
@@ -81,6 +87,9 @@ void TextField::draw(const DrawContext &context) const {
             // built into a member buffer rather than a stack temporary.
             std::size_t position = 0;
             for (std::size_t index = 0; index < length_; ++index) {
+                if (is_utf8_continuation(text_[index])) {
+                    continue;
+                }
                 mask_buffer_[position++] = kBullet[0];
                 mask_buffer_[position++] = kBullet[1];
                 mask_buffer_[position++] = kBullet[2];
@@ -117,7 +126,14 @@ void TextField::insert_text(std::string_view text) {
     if (available == 0) {
         return;
     }
-    const std::size_t count = text.size() < available ? text.size() : available;
+    std::size_t count = text.size() < available ? text.size() : available;
+    if (count < text.size()) {
+        // Never store a partial code point when the buffer fills up: back off
+        // from the cut until it sits on a code point boundary.
+        while (count > 0 && is_utf8_continuation(text[count])) {
+            --count;
+        }
+    }
     const std::size_t insert_at = caret_ < length_ ? caret_ : length_;
 
     for (std::size_t index = length_; index > insert_at; --index) {
@@ -134,12 +150,18 @@ void TextField::backspace() {
     if (caret_ == 0 || length_ == 0) {
         return;
     }
-    const std::size_t at = caret_ - 1;
-    for (std::size_t index = at; index + 1 < length_; ++index) {
-        text_[index] = text_[index + 1];
+    // Walk back over continuation bytes to the lead byte so a multibyte code
+    // point is removed as a whole and the stored value stays valid UTF-8.
+    std::size_t at = caret_ - 1;
+    while (at > 0 && is_utf8_continuation(text_[at])) {
+        --at;
     }
-    --length_;
-    --caret_;
+    const std::size_t removed = caret_ - at;
+    for (std::size_t index = at; index + removed < length_; ++index) {
+        text_[index] = text_[index + removed];
+    }
+    length_ -= removed;
+    caret_   = at;
 }
 
 } // namespace aus::desktop::ui

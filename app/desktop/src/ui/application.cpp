@@ -79,6 +79,18 @@ int run() {
     }
     SDL_SetWindowMinimumSize(window, kMinWidth, kMinHeight);
 
+    // SDL3 disables text input by default; without this the window never emits
+    // SDL_EVENT_TEXT_INPUT and password fields cannot be filled. The router
+    // ignores text input while no field is focused, so session-wide input is
+    // safe.
+    if (!SDL_StartTextInput(window)) {
+        std::fprintf(
+            stderr,
+            "Warning: text input could not be enabled: %s\n",
+            SDL_GetError()
+        );
+    }
+
     const char *base_path = SDL_GetBasePath();
     std::string asset_base(base_path != nullptr ? base_path : "");
 
