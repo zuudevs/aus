@@ -29,7 +29,7 @@ std::size_t collect_focusable(Widget *widget, Widget **out, std::size_t max) {
         return 0;
     }
     std::size_t count = 0;
-    if (widget->is_interactive() &&
+    if (widget->is_interactive() && widget->enabled() &&
         widget->interaction_flags().has(InteractionFlag::Focusable)) {
         out[count++] = widget;
     }
@@ -40,6 +40,22 @@ std::size_t collect_focusable(Widget *widget, Widget **out, std::size_t max) {
         count += collect_focusable(child, out + count, max - count);
     }
     return count;
+}
+
+Widget *find_focusable(Widget *widget, WidgetId id) {
+    if (widget == nullptr) {
+        return nullptr;
+    }
+    if (widget->id() == id && widget->is_interactive() && widget->enabled() &&
+        widget->interaction_flags().has(InteractionFlag::Focusable)) {
+        return widget;
+    }
+    for (Widget *child : widget->children_span()) {
+        if (Widget *found = find_focusable(child, id)) {
+            return found;
+        }
+    }
+    return nullptr;
 }
 
 UiAction make_action(UiActionKind kind, WidgetId widget) {
@@ -143,7 +159,7 @@ void InputRouter::on_key(const InputEvent &event) {
         move_focus(event.shift ? -1 : 1);
         return;
     }
-    if (focus_widget_ == nullptr) {
+    if (focus_widget_ == nullptr || !focus_widget_->enabled()) {
         return;
     }
     UiAction action{};
@@ -156,7 +172,7 @@ void InputRouter::on_key(const InputEvent &event) {
 }
 
 void InputRouter::on_text(const InputEvent &event) {
-    if (focus_widget_ == nullptr) {
+    if (focus_widget_ == nullptr || !focus_widget_->enabled()) {
         return;
     }
     UiAction action{};
@@ -211,6 +227,7 @@ void InputRouter::handle(const InputEvent &event) {
     case InputEvent::Kind::KeyDown:
     case InputEvent::Kind::KeyUp:     on_key(event); break;
     case InputEvent::Kind::TextInput: on_text(event); break;
+    case InputEvent::Kind::Scroll:
     case InputEvent::Kind::Tick:      break;
     }
     refresh_states();
@@ -222,6 +239,18 @@ void InputRouter::focus_next() {
 
 void InputRouter::focus_previous() {
     move_focus(-1);
+}
+
+bool InputRouter::focus(WidgetId id) {
+    Widget *target = find_focusable(root_, id);
+    if (target == nullptr) {
+        return false;
+    }
+    if (focus_widget_ != target) {
+        focus_widget_ = target;
+        commands_.emit(make_action(UiActionKind::FocusChanged, id));
+    }
+    return true;
 }
 
 } // namespace aus::desktop::ui

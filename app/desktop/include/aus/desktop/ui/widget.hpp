@@ -6,6 +6,7 @@
 #include <aus/desktop/ui/skins.hpp>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 
@@ -339,6 +340,10 @@ public:
         return true;
     }
 
+    /// Removes every child without touching the arena; used by screens that
+    /// re-populate a bounded slot list on search or paging changes.
+    void clear_children() noexcept { child_count_ = 0; }
+
     [[nodiscard]] std::size_t child_count() const noexcept {
         return child_count_;
     }
@@ -353,6 +358,126 @@ public:
 
 private:
     Widget *children_[kMaxChildren]{};
+    std::size_t child_count_ = 0;
+    float gap_               = 0.0F;
+    float padding_           = 0.0F;
+};
+
+/// Lays children out side by side. Non-stretch children keep their measured
+/// width; stretch children share the remaining width equally. All children are
+/// arranged to the row's height so labels, fields, and buttons align.
+class HorizontalContainer : public Widget {
+public:
+    static constexpr std::size_t kMaxChildren = 16;
+
+    Vec2 measure(const LayoutConstraints &constraints) override {
+        float fixed_width = 0.0F;
+        float max_height  = 0.0F;
+        for (std::size_t index = 0; index < child_count_; ++index) {
+            const Vec2 child_size =
+                children_[index]->measure(LayoutConstraints{-1.0F, -1.0F});
+            max_height = std::max(max_height, child_size.y);
+            if (!stretch_[index]) {
+                fixed_width += child_size.x;
+            }
+        }
+        float total_width = fixed_width + 2.0F * padding_;
+        if (child_count_ > 1) {
+            total_width += gap_ * static_cast<float>(child_count_ - 1);
+        }
+        return clamp_size(
+            Vec2{total_width, max_height + 2.0F * padding_},
+            constraints
+        );
+    }
+
+    void arrange(Rect bounds) override {
+        bounds_                    = bounds;
+        const float content_x      = bounds.x + padding_;
+        const float content_width  = bounds.width - 2.0F * padding_;
+        const float content_y      = bounds.y + padding_;
+        const float content_height = bounds.height - 2.0F * padding_;
+
+        float fixed_width         = 0.0F;
+        std::size_t stretch_count = 0;
+        float widths[kMaxChildren]{};
+        for (std::size_t index = 0; index < child_count_; ++index) {
+            if (stretch_[index]) {
+                ++stretch_count;
+            } else {
+                widths[index]  = children_[index]
+                                     ->measure(LayoutConstraints{-1.0F, -1.0F})
+                                     .x;
+                fixed_width   += widths[index];
+            }
+        }
+
+        const float gaps = child_count_ > 1
+                               ? gap_ * static_cast<float>(child_count_ - 1)
+                               : 0.0F;
+        float remaining  = content_width - fixed_width - gaps;
+        if (remaining < 0.0F) {
+            remaining = 0.0F;
+        }
+        if (stretch_count > 0) {
+            const float share = remaining / static_cast<float>(stretch_count);
+            std::size_t last  = child_count_;
+            for (std::size_t index = 0; index < child_count_; ++index) {
+                if (stretch_[index]) {
+                    widths[index] = share;
+                    last          = index;
+                }
+            }
+            widths[last] +=
+                remaining - share * static_cast<float>(stretch_count);
+        }
+
+        float cursor_x = content_x;
+        for (std::size_t index = 0; index < child_count_; ++index) {
+            children_[index]->arrange(
+                Rect{cursor_x, content_y, widths[index], content_height}
+            );
+            cursor_x += widths[index] + gap_;
+        }
+    }
+
+    void update(const UpdateContext &context) override {
+        for (std::size_t index = 0; index < child_count_; ++index) {
+            children_[index]->update(context);
+        }
+    }
+
+    void draw(const DrawContext &context) const override {
+        for (std::size_t index = 0; index < child_count_; ++index) {
+            children_[index]->draw(context);
+        }
+    }
+
+    std::span<Widget *> children_span() noexcept override {
+        return {children_, child_count_};
+    }
+
+    bool add_child(Widget *child, bool stretch = false) noexcept {
+        if (child == nullptr || child_count_ >= kMaxChildren) {
+            return false;
+        }
+        children_[child_count_] = child;
+        stretch_[child_count_]  = stretch;
+        ++child_count_;
+        return true;
+    }
+
+    [[nodiscard]] std::size_t child_count() const noexcept {
+        return child_count_;
+    }
+    void set_gap(float gap) noexcept { gap_ = gap; }
+    [[nodiscard]] float gap() const noexcept { return gap_; }
+    void set_padding(float padding) noexcept { padding_ = padding; }
+    [[nodiscard]] float padding() const noexcept { return padding_; }
+
+private:
+    Widget *children_[kMaxChildren]{};
+    bool stretch_[kMaxChildren]{};
     std::size_t child_count_ = 0;
     float gap_               = 0.0F;
     float padding_           = 0.0F;

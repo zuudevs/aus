@@ -43,6 +43,7 @@ KeyCode map_scancode(SDL_Scancode scancode) {
     case SDL_SCANCODE_RIGHT:     return KeyCode::Right;
     case SDL_SCANCODE_UP:        return KeyCode::Up;
     case SDL_SCANCODE_DOWN:      return KeyCode::Down;
+    case SDL_SCANCODE_SPACE:     return KeyCode::Space;
     default:                     return KeyCode::Unknown;
     }
 }
@@ -112,7 +113,10 @@ int run() {
 
     application::FileVaultStore store(vault_path);
     application::VaultService vault(store);
-    AppModel model(vault);
+    AppModel model(vault, ThemeMode::Light, {}, {}, [](std::string_view text) {
+        const std::string owned(text);
+        SDL_SetClipboardText(owned.c_str());
+    });
 
     SdlRenderer renderer;
     if (!renderer.init(sdl, asset_base)) {
@@ -189,6 +193,13 @@ int run() {
                 InputEvent input{};
                 input.kind = InputEvent::Kind::TextInput;
                 input.text = event.text.text;
+                model.handle_event(input);
+                break;
+            }
+            case SDL_EVENT_MOUSE_WHEEL: {
+                InputEvent input{};
+                input.kind     = InputEvent::Kind::Scroll;
+                input.scroll_y = event.wheel.y;
                 model.handle_event(input);
                 break;
             }

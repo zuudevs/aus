@@ -39,30 +39,30 @@ fix or written waiver.
 
 | ID | Area | Requirement | Verification | Status |
 | --- | --- | --- | --- | --- |
-| VLT-01 | Vault | Create a local encrypted vault protected by a master password; no plaintext secret is written to disk | Inspect created files; automated check that secret bytes are absent from disk files | Implemented; remote CI and UI pending |
-| VLT-02 | Vault | Unlock with the correct password; wrong password fails with a clear error and leaves the vault unchanged | Unit + integration tests; manual UI check | Implemented; remote CI and UI pending |
-| VLT-03 | Vault | Key derivation uses a memory-hard KDF with a unique random salt per vault and stored parameters | KDF parameter inspection; vector tests; distinct-salt test | Implemented; remote CI and UI pending |
-| VLT-04 | Vault | Vault payload is protected with authenticated encryption; tampering or truncation is detected | Tamper tests (flip/truncate bytes) return authentication failure | Implemented; remote CI and UI pending |
-| VLT-05 | Vault | Locking (manual and inactivity auto-lock) clears derived keys and plaintext secrets from memory as far as practical and re-prompts on next access | Code review; lock/unlock behaviour tests | Implemented; remote CI and UI pending |
-| VLT-06 | Vault | Vault file format carries a format version; unsupported versions fail closed without data loss | Version header tests; future-version rejection test | Implemented; remote CI and UI pending |
+| VLT-01 | Vault | Create a local encrypted vault protected by a master password; no plaintext secret is written to disk | Inspect created files; automated check that secret bytes are absent from disk files | Implemented; manual UI check and remote CI pending |
+| VLT-02 | Vault | Unlock with the correct password; wrong password fails with a clear error and leaves the vault unchanged | Unit + integration tests; manual UI check | Implemented; manual UI check and remote CI pending |
+| VLT-03 | Vault | Key derivation uses a memory-hard KDF with a unique random salt per vault and stored parameters | KDF parameter inspection; vector tests; distinct-salt test | Implemented; manual UI check and remote CI pending |
+| VLT-04 | Vault | Vault payload is protected with authenticated encryption; tampering or truncation is detected | Tamper tests (flip/truncate bytes) return authentication failure | Implemented; manual UI check and remote CI pending |
+| VLT-05 | Vault | Locking (manual and inactivity auto-lock) clears derived keys and plaintext secrets from memory as far as practical and re-prompts on next access | Code review; lock/unlock behaviour tests | Implemented; manual UI check and remote CI pending |
+| VLT-06 | Vault | Vault file format carries a format version; unsupported versions fail closed without data loss | Version header tests; future-version rejection test | Implemented; manual UI check and remote CI pending |
 
 ### Accounts
 
 | ID | Area | Requirement | Verification | Status |
 | --- | --- | --- | --- | --- |
-| ACC-01 | Accounts | Add an account with issuer, label, Base32 secret (case-insensitive, spaces allowed), algorithm (SHA-1/SHA-256/SHA-512), digits (6–8), and period (≥1 s) | Application tests; manual UI flow | Implemented; remote CI and UI pending |
-| ACC-02 | Accounts | Edit and delete accounts with atomic persistence; failures do not leave a partially written vault | Repository tests using fault injection; round-trip checks | Implemented; remote CI and UI pending |
-| ACC-03 | Accounts | Invalid Base32 characters, bad padding, secret lengths outside 1–64 bytes, invalid digits, and non-positive periods are rejected with actionable messages | Validation tests covering each failure mode | Implemented; remote CI and UI pending |
-| ACC-04 | Accounts | Search/filter accounts by issuer or label without revealing secrets | UI/application tests | Implemented; remote CI and UI pending |
+| ACC-01 | Accounts | Add an account with issuer, label, Base32 secret (case-insensitive, spaces allowed), algorithm (SHA-1/SHA-256/SHA-512), digits (6–8), and period (≥1 s) | Application tests; UI flow tests; manual UI flow | Implemented; manual UI check and remote CI pending |
+| ACC-02 | Accounts | Edit and delete accounts with atomic persistence; failures do not leave a partially written vault | Repository tests using fault injection; round-trip checks; UI flow tests | Implemented; manual UI check and remote CI pending |
+| ACC-03 | Accounts | Invalid Base32 characters, bad padding, secret lengths outside 1–64 bytes, invalid digits, and non-positive periods are rejected with actionable messages | Validation tests covering each failure mode; UI inline-error tests | Implemented; manual UI check and remote CI pending |
+| ACC-04 | Accounts | Search/filter accounts by issuer or label without revealing secrets | UI/application tests | Implemented; manual UI check and remote CI pending |
 
 ### TOTP behaviour
 
 | ID | Area | Requirement | Verification | Status |
 | --- | --- | --- | --- | --- |
 | TOTP-01 | TOTP | Codes match RFC 6238/4226 reference vectors for SHA-1, SHA-256, and SHA-512 in the shared core | Existing C++/JS conformance suites plus desktop application tests | Implemented; remote CI and UI pending |
-| TOTP-02 | TOTP | Displayed code refreshes at period boundaries and countdown reflects remaining time using a monotonic clock | Deterministic clock tests; manual countdown check | Implemented; remote CI and UI pending |
-| TOTP-03 | TOTP | Time-step boundaries handle 30 s and custom periods, including last valid second and rollover | Boundary tests around `period - 1`, `period`, and multi-period windows | Implemented; remote CI and UI pending |
-| TOTP-04 | TOTP | Copying a code uses the local clipboard and does not log or persist the code | Manual UI check; log capture inspection | Not started |
+| TOTP-02 | TOTP | Displayed code refreshes at period boundaries and countdown reflects remaining time using a monotonic clock | Deterministic clock tests; UI countdown tests; manual countdown check | Implemented; manual UI check and remote CI pending |
+| TOTP-03 | TOTP | Time-step boundaries handle 30 s and custom periods, including last valid second and rollover | Boundary tests around `period - 1`, `period`, and multi-period windows; UI rollover tests | Implemented; manual UI check and remote CI pending |
+| TOTP-04 | TOTP | Copying a code uses the local clipboard and does not log or persist the code | Clipboard callback tests; manual UI check; log capture inspection | Implemented; manual UI check and log review pending |
 
 ### Encrypted backup (MVP scope)
 
@@ -81,7 +81,7 @@ fix or written waiver.
 | UX-02 | Desktop | Core flows (unlock, account list, add/edit/delete, backup export/import, lock) are usable with mouse and keyboard; visible focus; no clipped controls at 1280x1024 or the minimum supported window size | Manual UI checklist; keyboard-only walkthrough | Not started |
 | UX-03 | Desktop | Light and dark themes use design tokens; text contrast meets WCAG AA (4.5:1 normal, 3:1 large) | Contrast audit script/checklist; visual review | Not started |
 | UX-04 | Desktop | Errors (wrong password, invalid secret, failed backup import) are shown inline without crashing or losing edit state | Manual failure-mode tests | Not started |
-| UX-05 | Desktop | Secrets are masked by default; reveal is explicit; window title and tray/log output contain no secret values | Manual check; log/string inspection | Not started |
+| UX-05 | Desktop | Secrets are masked by default; reveal is explicit; window title and tray/log output contain no secret values | UI masking tests; manual check; log/string inspection | Implemented; manual UI check and log review pending |
 
 ### Quality, security, and packaging
 
