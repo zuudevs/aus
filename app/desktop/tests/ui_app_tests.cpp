@@ -5,6 +5,7 @@
 
 #include <aus/desktop/application/file_vault_store.hpp>
 #include <aus/desktop/application/vault_service.hpp>
+#include <aus/desktop/domain/vault_data.hpp>
 #include <aus/desktop/ui/app_model.hpp>
 #include <aus/desktop/ui/color.hpp>
 #include <aus/desktop/ui/theme.hpp>
@@ -18,6 +19,7 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // Several draw contexts are built with partial designated initializers, relying
 // on member defaults for the rest.
@@ -98,8 +100,126 @@ struct TestClock {
     std::chrono::steady_clock::time_point operator()() const { return time; }
 };
 
+// A wall clock the test can set independently from the monotonic clock.
+struct TestWallClock {
+    std::chrono::system_clock::time_point time{};
+    std::chrono::system_clock::time_point operator()() const { return time; }
+};
+
 constexpr ui::Color kWhite{255, 255, 255, 255};
 constexpr ui::Color kBlack{0, 0, 0, 255};
+
+// --- AppModel flow helpers -------------------------------------------------
+
+void create_vault(ui::AppModel &model, std::string_view password = "pw") {
+    model.password_field()->insert_text(password);
+    model.confirm_field()->insert_text(password);
+    model.submit_primary();
+}
+
+void replace_text(ui::TextField *field, std::string_view text) {
+    field->clear();
+    field->insert_text(text);
+}
+
+void send_key(ui::AppModel &model, ui::KeyCode key, bool shift = false) {
+    ui::InputEvent event{};
+    event.kind  = ui::InputEvent::Kind::KeyDown;
+    event.key   = key;
+    event.shift = shift;
+    model.handle_event(event);
+}
+
+void send_text(ui::AppModel &model, std::string_view text) {
+    ui::InputEvent event{};
+    event.kind = ui::InputEvent::Kind::TextInput;
+    event.text = text;
+    model.handle_event(event);
+}
+
+void erase_chars(ui::AppModel &model, std::size_t count) {
+    for (std::size_t index = 0; index < count; ++index) {
+        send_key(model, ui::KeyCode::Backspace);
+    }
+}
+
+// Issuer, label, and secret are distinct account fields in form order.
+void add_account_via_ui(
+    ui::AppModel &model,
+    std::string_view issuer, // NOLINT(bugprone-easily-swappable-parameters)
+    std::string_view label,
+    std::string_view secret
+) {
+    model.open_add_account();
+    model.issuer_field()->insert_text(issuer);
+    model.label_field()->insert_text(label);
+    model.secret_field()->insert_text(secret);
+    model.submit_account_form();
+}
+
+void tick_model(ui::AppModel &model) {
+    ui::FrameArena arena(std::size_t{64} * 1024);
+    model.arrange(1024.0F, 720.0F);
+    model.update(0.016, &arena);
+}
+
+std::string draw_model_texts(
+    ui::AppModel &model,
+    float width,
+    float height,
+    std::size_t *command_count = nullptr,
+    bool *was_full             = nullptr
+) {
+    ui::FrameArena arena(std::size_t{96} * 1024);
+    model.arrange(width, height);
+    ui::DrawList list(&arena, ui::AppModel::kDrawCommandCount);
+    model.update(0.016, &arena);
+    model.draw(&list);
+    std::string texts;
+    for (const ui::DrawCommand &command : list.commands()) {
+        if (command.kind == ui::DrawCommandKind::Text) {
+            texts.append(command.text);
+            texts.push_back('\n');
+        }
+    }
+    if (command_count != nullptr) {
+        *command_count = list.size();
+    }
+    if (was_full != nullptr) {
+        *was_full = list.full();
+    }
+    return texts;
+}
+
+const domain::TotpAccount *
+find_in_vault(ui::AppModel &model, std::string_view id) {
+    const domain::VaultData *data = model.vault().data();
+    if (data == nullptr) {
+        return nullptr;
+    }
+    for (const domain::TotpAccount &account : data->accounts) {
+        if (account.id == id) {
+            return &account;
+        }
+    }
+    return nullptr;
+}
+
+const domain::TotpAccount *find_in_vault_first(ui::AppModel &model) {
+    const domain::VaultData *data = model.vault().data();
+    if (data == nullptr || data->accounts.empty()) {
+        return nullptr;
+    }
+    return &data->accounts.front();
+}
+
+std::string secret_bytes(const domain::TotpAccount &account) {
+    const auto bytes = account.secret.bytes();
+    return std::string(
+        reinterpret_cast<const char *>(bytes.data()),
+        bytes.size()
+    );
+}
 
 // --- Theme ----------------------------------------------------------------
 
@@ -515,6 +635,1357 @@ void test_appmodel_draw_emits_screen() {
     );
 }
 
+// --- Account list, search, CRUD, clipboard --------------------------------
+
+void test_appmodel_account_list_and_crud() {
+    TempDir dir;
+    app::FileVaultStore store(dir.path("vault.aus"));
+    app::VaultService vault(store);
+    TestWallClock wall;
+    wall.time =
+        std::chrono::system_clock::time_point{std::chrono::seconds{1700000010}};
+    TestClock mono;
+    mono.time =
+        std::chrono::steady_clock::time_point{std::chrono::seconds{100}};
+    std::vector<std::string> clipboard;
+    ui::AppModel model(
+        vault,
+        ui::ThemeMode::Light,
+        [&wall] { return wall.time; },
+        [&mono] { return mono.time; },
+        [&clipboard](std::string_view text) { clipboard.emplace_back(text); }
+    );
+    create_vault(model);
+    expect(vault.state() == app::VaultState::Unlocked, "vault created");
+    expect(
+        model.account_view() == ui::AppModel::AccountView::List,
+        "unlock lands on account list"
+    );
+    expect(model.search_field() != nullptr, "list has search field");
+    expect_eq(
+        ui::AppModel::kSearchId,
+        model.router()->focused(),
+        "search field initially focused"
+    );
+    expect_eq(0u, model.result_count(), "empty vault has no accounts");
+    expect_eq(0u, model.visible_row_count(), "no rows mounted");
+    expect_eq(1u, model.page_count(), "empty list has one page");
+    expect(!model.prev_page_button()->enabled(), "prev disabled when empty");
+    expect(!model.next_page_button()->enabled(), "next disabled when empty");
+    const std::string empty_texts = draw_model_texts(model, 1024.0F, 720.0F);
+    expect(
+        empty_texts.find("No accounts yet. Add your first account.") !=
+            std::string::npos,
+        "empty state hint drawn"
+    );
+
+    // Open add form and verify defaults and masking.
+    model.open_add_account();
+    expect(
+        model.account_view() == ui::AppModel::AccountView::AddAccount,
+        "add screen active"
+    );
+    expect(model.issuer_field() != nullptr, "issuer field exists");
+    expect(model.label_field() != nullptr, "label field exists");
+    expect(model.secret_field() != nullptr, "secret field exists");
+    expect_eq(
+        std::string_view("6"),
+        model.digits_field()->text(),
+        "digits default to 6"
+    );
+    expect_eq(
+        std::string_view("30"),
+        model.period_field()->text(),
+        "period defaults to 30"
+    );
+    expect(model.secret_field()->masked(), "secret starts masked");
+    expect(!model.secret_revealed(), "secret starts hidden");
+
+    model.issuer_field()->insert_text("GitHub");
+    model.label_field()->insert_text("alice@example.com");
+    model.secret_field()->insert_text("JBSWY3DPEHPK3PXP");
+    const std::string masked_form = draw_model_texts(model, 1024.0F, 720.0F);
+    expect(
+        masked_form.find("JBSWY3DPEHPK3PXP") == std::string::npos,
+        "masked form does not draw the raw secret"
+    );
+    model.toggle_secret_reveal();
+    expect(model.secret_revealed(), "reveal toggle sets state");
+    expect(!model.secret_field()->masked(), "reveal unmasks field");
+    expect_eq(
+        std::string_view("Hide"),
+        model.reveal_secret_button()->label(),
+        "reveal button reads Hide when shown"
+    );
+    const std::string revealed_form = draw_model_texts(model, 1024.0F, 720.0F);
+    expect(
+        revealed_form.find("JBSWY3DPEHPK3PXP") != std::string::npos,
+        "revealed form draws the secret"
+    );
+    model.toggle_secret_reveal();
+    expect(model.secret_field()->masked(), "hiding masks field again");
+    expect_eq(
+        std::string_view("Show"),
+        model.reveal_secret_button()->label(),
+        "reveal button reads Show when hidden"
+    );
+
+    model.submit_account_form();
+    expect(
+        model.account_view() == ui::AppModel::AccountView::List,
+        "successful add returns to list"
+    );
+    expect_eq(1u, model.result_count(), "account added to list");
+    expect_eq(1u, model.visible_row_count(), "one row mounted");
+    expect(model.row(0) != nullptr && model.row(0)->active(), "row active");
+    expect(model.row(1) != nullptr && !model.row(1)->active(), "row 1 idle");
+    expect(model.row(0)->code().size() == 6, "row shows six-digit code");
+    expect(
+        model.feedback_message().find("added") != std::string::npos,
+        "add feedback shown"
+    );
+
+    const domain::TotpAccount *added = find_in_vault_first(model);
+    expect(added != nullptr, "account persisted in vault");
+    if (added == nullptr) {
+        return;
+    }
+    const std::string github_id = added->id;
+    expect_eq(
+        std::string_view("GitHub"),
+        std::string_view(added->issuer),
+        "issuer saved"
+    );
+    expect_eq(
+        std::string_view("alice@example.com"),
+        std::string_view(added->label),
+        "label saved"
+    );
+    expect(
+        added->settings.algorithm == domain::TotpAlgorithm::Sha1,
+        "default algorithm SHA-1"
+    );
+    expect_eq(6u, added->settings.digits, "default digits saved");
+    expect_eq(30u, added->settings.period_seconds, "default period saved");
+    const std::string first_code(model.row(0)->code());
+    const std::string formatted =
+        first_code.substr(0, 3) + " " + first_code.substr(3);
+    const std::string list_texts = draw_model_texts(model, 1024.0F, 720.0F);
+    expect(list_texts.find("GitHub") != std::string::npos, "list draws issuer");
+    expect(
+        list_texts.find("alice@example.com") != std::string::npos,
+        "list draws label"
+    );
+    expect(
+        list_texts.find(formatted) != std::string::npos,
+        "list draws grouped code"
+    );
+    expect(
+        list_texts.find("JBSWY3DPEHPK3PXP") == std::string::npos,
+        "list never draws the secret"
+    );
+
+    // Copy via the row's copy button activated by Enter.
+    model.router()->focus(
+        ui::AppModel::row_action_id(0, ui::AppModel::kRowActionCopy)
+    );
+    send_key(model, ui::KeyCode::Enter);
+    expect_eq(1u, clipboard.size(), "copy button invokes clipboard once");
+    if (!clipboard.empty()) {
+        expect_eq(first_code, clipboard[0], "clipboard gets raw code");
+    }
+    expect(
+        model.feedback_message().find("copied") != std::string::npos,
+        "copy feedback shown"
+    );
+
+    // Add three more accounts to force paging.
+    add_account_via_ui(model, "GitLab", "bob", "GEZDGNBVGY3TQOJQ");
+    add_account_via_ui(model, "Mail", "carol", "MFRGGZDFMZTWQ2LK");
+    add_account_via_ui(model, "Steam", "dave", "ORSXG5A=");
+    expect_eq(4u, model.result_count(), "four accounts listed");
+    expect_eq(2u, model.page_count(), "four accounts need two pages");
+    expect_eq(3u, model.visible_row_count(), "first page mounts three rows");
+    expect(model.next_page_button()->enabled(), "next enabled on page 1");
+    expect(!model.prev_page_button()->enabled(), "prev disabled on page 1");
+    const std::string page1_texts = draw_model_texts(model, 1024.0F, 720.0F);
+    expect(
+        page1_texts.find("Page 1 of 2") != std::string::npos,
+        "page indicator on first page"
+    );
+    expect(
+        page1_texts.find("GitHub") != std::string::npos &&
+            page1_texts.find("Steam") == std::string::npos,
+        "page 1 shows only its rows"
+    );
+
+    model.router()->focus(ui::AppModel::kNextPageId);
+    send_key(model, ui::KeyCode::Enter);
+    expect_eq(1u, model.page_index(), "next button advances page");
+    expect_eq(1u, model.visible_row_count(), "last page mounts one row");
+    expect(!model.next_page_button()->enabled(), "next disabled on page 2");
+    expect(model.prev_page_button()->enabled(), "prev enabled on page 2");
+    const std::string page2_texts = draw_model_texts(model, 1024.0F, 720.0F);
+    expect(
+        page2_texts.find("Page 2 of 2") != std::string::npos,
+        "page indicator on second page"
+    );
+    expect(
+        page2_texts.find("Steam") != std::string::npos &&
+            page2_texts.find("GitHub") == std::string::npos,
+        "page 2 shows only the fourth account"
+    );
+
+    model.router()->focus(ui::AppModel::kPrevPageId);
+    send_key(model, ui::KeyCode::Enter);
+    expect_eq(0u, model.page_index(), "prev button returns to page 1");
+
+    // Mouse wheel pages the list as well.
+    ui::InputEvent scroll{};
+    scroll.kind     = ui::InputEvent::Kind::Scroll;
+    scroll.scroll_y = -1.0;
+    model.handle_event(scroll);
+    expect_eq(1u, model.page_index(), "wheel down advances page");
+    scroll.scroll_y = 1.0;
+    model.handle_event(scroll);
+    expect_eq(0u, model.page_index(), "wheel up returns to first page");
+
+    // Search is case-insensitive across issuer and label and resets paging.
+    model.router()->focus(ui::AppModel::kSearchId);
+    send_text(model, "hub");
+    expect_eq(
+        std::string_view("hub"),
+        model.search_query(),
+        "search query tracks field"
+    );
+    expect_eq(1u, model.result_count(), "issuer search matches one account");
+    expect_eq(1u, model.visible_row_count(), "search mounts matching row");
+    expect_eq(0u, model.page_index(), "search resets page");
+    expect(model.feedback_message().empty(), "search clears old feedback");
+    const std::string hub_texts = draw_model_texts(model, 1024.0F, 720.0F);
+    expect(
+        hub_texts.find("GitHub") != std::string::npos &&
+            hub_texts.find("GitLab") == std::string::npos,
+        "search filters visible rows"
+    );
+
+    erase_chars(model, 3);
+    send_text(model, "  ");
+    expect_eq(4u, model.result_count(), "blank query returns all accounts");
+    erase_chars(model, 2);
+    send_text(model, "zzz");
+    expect_eq(0u, model.result_count(), "no-match query returns empty");
+    expect_eq(0u, model.visible_row_count(), "no rows mounted on no match");
+    expect(!model.prev_page_button()->enabled(), "prev disabled on no match");
+    expect(!model.next_page_button()->enabled(), "next disabled on no match");
+    const std::string no_match_texts = draw_model_texts(model, 1024.0F, 720.0F);
+    expect(
+        no_match_texts.find("No accounts match your search.") !=
+            std::string::npos,
+        "no-match message drawn"
+    );
+    erase_chars(model, 3);
+    send_text(model, "MAIL");
+    expect_eq(1u, model.result_count(), "label search is case-insensitive");
+    expect(model.row(0)->code().size() == 6, "filtered row shows code");
+    erase_chars(model, 4);
+    send_text(model, "alice");
+    expect_eq(1u, model.result_count(), "label substring matches");
+    erase_chars(model, 5);
+    expect_eq(4u, model.result_count(), "clearing search restores all");
+
+    // Edit account through the row Edit button.
+    model.router()->focus(
+        ui::AppModel::row_action_id(0, ui::AppModel::kRowActionEdit)
+    );
+    send_key(model, ui::KeyCode::Enter);
+    expect(
+        model.account_view() == ui::AppModel::AccountView::EditAccount,
+        "edit button opens edit screen"
+    );
+    expect_eq(
+        std::string_view("GitHub"),
+        model.issuer_field()->text(),
+        "edit prefills issuer"
+    );
+    expect_eq(
+        std::string_view("alice@example.com"),
+        model.label_field()->text(),
+        "edit prefills label"
+    );
+    expect_eq(
+        std::string_view(""),
+        model.secret_field()->text(),
+        "edit leaves secret blank"
+    );
+    expect(model.secret_field()->masked(), "edit secret starts masked");
+    expect(
+        model.form_algorithm() == domain::TotpAlgorithm::Sha1,
+        "edit prefills algorithm"
+    );
+    const domain::TotpAccount *before_edit = find_in_vault(model, github_id);
+    expect(before_edit != nullptr, "account found before edit");
+    if (before_edit == nullptr) {
+        return;
+    }
+    const std::string original_secret = secret_bytes(*before_edit);
+    model.submit_account_form();
+    expect(
+        model.account_view() == ui::AppModel::AccountView::List,
+        "blank secret edit saves"
+    );
+    expect(
+        model.feedback_message().find("saved") != std::string::npos,
+        "save feedback shown"
+    );
+    added = find_in_vault(model, github_id);
+    expect(added != nullptr, "account still present");
+    if (added == nullptr) {
+        return;
+    }
+    expect_eq(
+        original_secret,
+        secret_bytes(*added),
+        "blank secret keeps existing secret"
+    );
+
+    // Edit fields, algorithm, digits, period, and secret.
+    model.open_edit_account(github_id);
+    replace_text(model.issuer_field(), "GitHub Corp");
+    replace_text(model.label_field(), "alice-ops");
+    model.cycle_algorithm();
+    expect(
+        model.form_algorithm() == domain::TotpAlgorithm::Sha256,
+        "algorithm cycles to SHA-256"
+    );
+    replace_text(model.digits_field(), "8");
+    replace_text(model.period_field(), "60");
+    model.secret_field()->insert_text("GEZDGNBVGY3TQOJQ");
+    expect(model.secret_field()->masked(), "new secret starts masked");
+    model.submit_account_form();
+    expect(
+        model.account_view() == ui::AppModel::AccountView::List,
+        "edit with new secret saves"
+    );
+    expect(!model.secret_revealed(), "reveal state resets after save");
+    added = find_in_vault(model, github_id);
+    expect(added != nullptr, "edited account found");
+    if (added == nullptr) {
+        return;
+    }
+    expect_eq(
+        std::string_view("GitHub Corp"),
+        std::string_view(added->issuer),
+        "issuer updated"
+    );
+    expect_eq(
+        std::string_view("alice-ops"),
+        std::string_view(added->label),
+        "label updated"
+    );
+    expect(
+        added->settings.algorithm == domain::TotpAlgorithm::Sha256,
+        "algorithm updated"
+    );
+    expect_eq(8u, added->settings.digits, "digits updated");
+    expect_eq(60u, added->settings.period_seconds, "period updated");
+    expect(secret_bytes(*added) != original_secret, "secret replaced");
+    expect_eq(8u, model.row(0)->code().size(), "row shows eight-digit code");
+
+    // Invalid edit keeps the form and its values.
+    model.open_edit_account(github_id);
+    replace_text(model.issuer_field(), "");
+    replace_text(model.label_field(), "draft-label");
+    replace_text(model.digits_field(), "7");
+    model.submit_account_form();
+    expect(
+        model.account_view() == ui::AppModel::AccountView::EditAccount,
+        "invalid edit stays on form"
+    );
+    expect(!model.error_message().empty(), "invalid edit shows error");
+    expect_eq(
+        std::string_view(""),
+        model.issuer_field()->text(),
+        "invalid issuer keeps edited value"
+    );
+    expect_eq(
+        std::string_view("draft-label"),
+        model.label_field()->text(),
+        "invalid edit keeps label draft"
+    );
+    expect_eq(
+        std::string_view("7"),
+        model.digits_field()->text(),
+        "invalid edit keeps digits draft"
+    );
+    expect_eq(
+        std::string_view("GitHub Corp"),
+        std::string_view(find_in_vault(model, github_id)->issuer),
+        "invalid edit leaves vault unchanged"
+    );
+
+    replace_text(model.issuer_field(), "GitHub Corp");
+    model.secret_field()->insert_text("bad secret!");
+    model.submit_account_form();
+    expect(
+        model.account_view() == ui::AppModel::AccountView::EditAccount,
+        "invalid Base32 stays on form"
+    );
+    expect(
+        model.error_message().find("Base32") != std::string::npos,
+        "invalid Base32 error shown"
+    );
+    expect_eq(
+        std::string_view("bad secret!"),
+        model.secret_field()->text(),
+        "invalid secret kept in field"
+    );
+    expect(
+        secret_bytes(*find_in_vault(model, github_id)) != "bad secret!",
+        "invalid secret not persisted"
+    );
+
+    replace_text(model.secret_field(), "");
+    replace_text(model.digits_field(), "8");
+    replace_text(model.period_field(), "60");
+    model.submit_account_form();
+    expect(
+        model.account_view() == ui::AppModel::AccountView::List,
+        "corrected edit saves"
+    );
+    expect_eq(
+        std::string_view("draft-label"),
+        std::string_view(find_in_vault(model, github_id)->label),
+        "corrected edit commits label"
+    );
+
+    // Delete confirmation: cancel first, then confirm with keyboard.
+    model.router()->focus(
+        ui::AppModel::row_action_id(0, ui::AppModel::kRowActionDelete)
+    );
+    send_key(model, ui::KeyCode::Enter);
+    expect(
+        model.account_view() == ui::AppModel::AccountView::DeleteConfirm,
+        "delete button opens confirmation"
+    );
+    expect(model.delete_cancel_button() != nullptr, "cancel exists");
+    expect(model.delete_confirm_button() != nullptr, "confirm exists");
+    expect_eq(
+        ui::AppModel::kDeleteCancelId,
+        model.router()->focused(),
+        "delete confirmation focuses cancel"
+    );
+    send_key(model, ui::KeyCode::Escape);
+    expect(
+        model.account_view() == ui::AppModel::AccountView::List,
+        "Escape cancels deletion"
+    );
+    expect_eq(4u, model.result_count(), "cancel keeps account");
+
+    model.open_delete_account(github_id);
+    send_key(model, ui::KeyCode::Tab);
+    expect_eq(
+        ui::AppModel::kDeleteConfirmId,
+        model.router()->focused(),
+        "Tab moves to delete confirmation"
+    );
+    send_key(model, ui::KeyCode::Enter);
+    expect(
+        model.account_view() == ui::AppModel::AccountView::List,
+        "confirm returns to list"
+    );
+    expect_eq(3u, model.result_count(), "confirmed delete removes account");
+    expect(
+        find_in_vault(model, github_id) == nullptr,
+        "deleted account gone from vault"
+    );
+    expect(
+        model.feedback_message().find("deleted") != std::string::npos,
+        "delete feedback shown"
+    );
+
+    model.lock_vault();
+    expect(vault.state() == app::VaultState::Locked, "lock relocks vault");
+    expect(model.search_field() == nullptr, "list screen torn down on lock");
+    expect_eq(0u, model.result_count(), "session results cleared on lock");
+    expect(model.search_query().empty(), "search cleared on lock");
+}
+
+// --- TOTP runtime countdown and rollover ----------------------------------
+
+void test_appmodel_totp_rollover() {
+    TempDir dir;
+    app::FileVaultStore store(dir.path("vault.aus"));
+    app::VaultService vault(store);
+    TestWallClock wall;
+    wall.time =
+        std::chrono::system_clock::time_point{std::chrono::seconds{1700000010}};
+    TestClock mono;
+    mono.time = std::chrono::steady_clock::time_point{};
+    std::vector<std::string> clipboard;
+    ui::AppModel model(
+        vault,
+        ui::ThemeMode::Light,
+        [&wall] { return wall.time; },
+        [&mono] { return mono.time; },
+        [&clipboard](std::string_view text) { clipboard.emplace_back(text); }
+    );
+    create_vault(model);
+    add_account_via_ui(model, "GitHub", "alice", "JBSWY3DPEHPK3PXP");
+    expect_eq(1u, model.result_count(), "account added for rollover");
+    const domain::TotpAccount *account = find_in_vault_first(model);
+    expect(account != nullptr, "rollover account present");
+    if (account == nullptr) {
+        return;
+    }
+    const std::string account_id = account->id;
+
+    tick_model(model);
+    expect_eq(
+        0u,
+        model.row(0)->progress_permille(),
+        "step starts at zero progress"
+    );
+    const std::string first_code(model.row(0)->code());
+    expect_eq(6u, first_code.size(), "first code has six digits");
+
+    mono.time += std::chrono::seconds(5);
+    tick_model(model);
+    expect_eq(166u, model.row(0)->progress_permille(), "progress at 5s");
+    expect_eq(
+        first_code,
+        std::string(model.row(0)->code()),
+        "code stable within step at 5s"
+    );
+
+    mono.time += std::chrono::seconds(10);
+    tick_model(model);
+    expect_eq(500u, model.row(0)->progress_permille(), "progress at 15s");
+    expect_eq(
+        first_code,
+        std::string(model.row(0)->code()),
+        "code stable within step at 15s"
+    );
+
+    mono.time += std::chrono::seconds(14);
+    tick_model(model);
+    expect_eq(966u, model.row(0)->progress_permille(), "progress at 29s");
+    expect_eq(
+        first_code,
+        std::string(model.row(0)->code()),
+        "code stable just before rollover"
+    );
+
+    model.copy_account_code(account_id);
+    expect_eq(1u, clipboard.size(), "clipboard called before rollover");
+    if (!clipboard.empty()) {
+        expect_eq(first_code, clipboard[0], "copied code matches row");
+    }
+
+    mono.time += std::chrono::seconds(1);
+    tick_model(model);
+    expect_eq(0u, model.row(0)->progress_permille(), "progress resets at 30s");
+    const std::string second_code(model.row(0)->code());
+    expect_eq(6u, second_code.size(), "second code has six digits");
+    expect(second_code != first_code, "code changes after rollover");
+    expect(
+        model.row(0)->progress_permille() < 10u,
+        "countdown restarts after rollover"
+    );
+
+    model.copy_account_code(account_id);
+    expect_eq(2u, clipboard.size(), "clipboard called after rollover");
+    if (clipboard.size() >= 2) {
+        expect_eq(second_code, clipboard[1], "copied new code");
+        expect(clipboard[1] != first_code, "copy reflects rollover");
+    }
+
+    // Copy evaluates the runtime even before the next frame refreshes rows.
+    mono.time += std::chrono::seconds(30);
+    model.copy_account_code(account_id);
+    expect_eq(3u, clipboard.size(), "third copy happened");
+    if (clipboard.size() >= 3) {
+        expect(
+            clipboard[2] != second_code,
+            "copy advances with monotonic clock"
+        );
+    }
+    tick_model(model);
+    if (clipboard.size() >= 3) {
+        expect_eq(
+            clipboard[2],
+            std::string(model.row(0)->code()),
+            "row catches up to copied step"
+        );
+    }
+
+    // Another account keeps its own runtime entry and also rolls over.
+    add_account_via_ui(model, "Mail", "carol", "MFRGGZDFMZTWQ2LK");
+    expect_eq(2u, model.result_count(), "second account added");
+    expect_eq(2u, model.visible_row_count(), "two rows mounted");
+    expect(model.row(1)->code().size() == 6, "second row has a code");
+    mono.time += std::chrono::seconds(30);
+    tick_model(model);
+    expect_eq(
+        0u,
+        model.row(0)->progress_permille(),
+        "first row rolls with its own runtime"
+    );
+    expect_eq(
+        0u,
+        model.row(1)->progress_permille(),
+        "second row rolls with its own runtime"
+    );
+}
+
+// --- Form validation and edit state ---------------------------------------
+
+void test_appmodel_account_form_validation() {
+    TempDir dir;
+    app::FileVaultStore store(dir.path("vault.aus"));
+    app::VaultService vault(store);
+    ui::AppModel model(vault);
+    create_vault(model);
+
+    model.open_add_account();
+    expect(
+        model.account_view() == ui::AppModel::AccountView::AddAccount,
+        "form open"
+    );
+
+    // Empty fields are rejected and state stays on the form.
+    model.submit_account_form();
+    expect(
+        model.account_view() == ui::AppModel::AccountView::AddAccount,
+        "empty account rejected"
+    );
+    expect(!model.error_message().empty(), "empty account shows error");
+    expect_eq(0u, model.result_count(), "no account added on error");
+
+    model.issuer_field()->insert_text("Acme");
+    model.label_field()->insert_text("dev");
+    model.secret_field()->insert_text("not-base32!");
+    model.cycle_algorithm();
+    expect(
+        model.form_algorithm() == domain::TotpAlgorithm::Sha256,
+        "algorithm toggles to SHA-256"
+    );
+    expect_eq(
+        std::string_view("SHA-256"),
+        model.algorithm_button()->label(),
+        "algorithm button label updates"
+    );
+    model.cycle_algorithm();
+    expect(
+        model.form_algorithm() == domain::TotpAlgorithm::Sha512,
+        "algorithm cycles to SHA-512"
+    );
+    expect_eq(
+        std::string_view("SHA-512"),
+        model.algorithm_button()->label(),
+        "algorithm button label SHA-512"
+    );
+    model.cycle_algorithm();
+    expect(
+        model.form_algorithm() == domain::TotpAlgorithm::Sha1,
+        "algorithm wraps to SHA-1"
+    );
+    expect_eq(
+        std::string_view("SHA-1"),
+        model.algorithm_button()->label(),
+        "algorithm button label SHA-1"
+    );
+    model.cycle_algorithm();
+
+    replace_text(model.digits_field(), "8");
+    replace_text(model.period_field(), "60");
+    model.submit_account_form();
+    expect(
+        model.account_view() == ui::AppModel::AccountView::AddAccount,
+        "invalid secret stays on form"
+    );
+    expect(
+        model.error_message().find("Base32") != std::string::npos,
+        "invalid secret error names Base32"
+    );
+    expect_eq(
+        std::string_view("Acme"),
+        model.issuer_field()->text(),
+        "issuer retained on error"
+    );
+    expect_eq(
+        std::string_view("dev"),
+        model.label_field()->text(),
+        "label retained on error"
+    );
+    expect_eq(
+        std::string_view("not-base32!"),
+        model.secret_field()->text(),
+        "secret retained on error"
+    );
+    expect_eq(
+        std::string_view("8"),
+        model.digits_field()->text(),
+        "digits retained on error"
+    );
+    expect_eq(
+        std::string_view("60"),
+        model.period_field()->text(),
+        "period retained on error"
+    );
+    expect(
+        model.form_algorithm() == domain::TotpAlgorithm::Sha256,
+        "algorithm retained on error"
+    );
+    expect(model.secret_field()->masked(), "secret still masked on error");
+
+    // Non-numeric digits and out-of-range digits are rejected inline.
+    replace_text(model.digits_field(), "abc");
+    model.submit_account_form();
+    expect(
+        model.error_message().find("Digits") != std::string::npos,
+        "non-numeric digits error"
+    );
+    expect(
+        model.account_view() == ui::AppModel::AccountView::AddAccount,
+        "non-numeric digits stays on form"
+    );
+    expect_eq(
+        std::string_view("not-base32!"),
+        model.secret_field()->text(),
+        "secret kept after digits error"
+    );
+    replace_text(model.digits_field(), "5");
+    model.submit_account_form();
+    expect(
+        model.error_message().find("Digits") != std::string::npos,
+        "out-of-range digits error"
+    );
+    expect_eq(
+        std::string_view("5"),
+        model.digits_field()->text(),
+        "out-of-range digits kept"
+    );
+    replace_text(model.digits_field(), "8");
+
+    // Non-numeric, zero, and out-of-range periods are rejected.
+    replace_text(model.period_field(), "abc");
+    model.submit_account_form();
+    expect(
+        model.error_message().find("Period") != std::string::npos,
+        "non-numeric period error"
+    );
+    replace_text(model.period_field(), "0");
+    model.submit_account_form();
+    expect(
+        model.error_message().find("Period") != std::string::npos,
+        "zero period error"
+    );
+    expect_eq(
+        std::string_view("0"),
+        model.period_field()->text(),
+        "zero period kept"
+    );
+    replace_text(model.period_field(), "60");
+
+    // Valid input saves.
+    replace_text(model.secret_field(), "JBSWY3DPEHPK3PXP");
+    model.submit_account_form();
+    expect(
+        model.account_view() == ui::AppModel::AccountView::List,
+        "valid account saves"
+    );
+    expect_eq(1u, model.result_count(), "account count is one");
+    expect(model.error_message().empty(), "error cleared on success");
+    expect(
+        model.feedback_message().find("added") != std::string::npos,
+        "add feedback after validation"
+    );
+    const domain::TotpAccount *account = find_in_vault_first(model);
+    expect(account != nullptr, "valid account persisted");
+    if (account == nullptr) {
+        return;
+    }
+    const std::string account_id      = account->id;
+    const std::string original_secret = secret_bytes(*account);
+    expect(
+        account->settings.algorithm == domain::TotpAlgorithm::Sha256,
+        "saved algorithm SHA-256"
+    );
+    expect_eq(8u, account->settings.digits, "saved digits 8");
+    expect_eq(60u, account->settings.period_seconds, "saved period 60");
+
+    // List never exposes the secret.
+    const std::string list_texts = draw_model_texts(model, 1024.0F, 720.0F);
+    expect(
+        list_texts.find("JBSWY3DPEHPK3PXP") == std::string::npos,
+        "secret not drawn on list"
+    );
+    expect(model.row(0)->code().size() == 8, "row code uses eight digits");
+
+    // Edit with blank secret keeps the stored secret.
+    model.open_edit_account(account_id);
+    expect_eq(
+        std::string_view(""),
+        model.secret_field()->text(),
+        "edit starts with empty secret"
+    );
+    replace_text(model.label_field(), "ops");
+    model.submit_account_form();
+    expect(
+        model.account_view() == ui::AppModel::AccountView::List,
+        "edit with blank secret saves"
+    );
+    expect_eq(
+        original_secret,
+        secret_bytes(*find_in_vault(model, account_id)),
+        "edit kept stored secret"
+    );
+
+    // Invalid Base32 on edit preserves the form and stored secret.
+    model.open_edit_account(account_id);
+    model.secret_field()->insert_text("bad secret!");
+    replace_text(model.label_field(), "ops-draft");
+    model.submit_account_form();
+    expect(
+        model.account_view() == ui::AppModel::AccountView::EditAccount,
+        "invalid edit secret stays on form"
+    );
+    expect(
+        model.error_message().find("Base32") != std::string::npos,
+        "edit invalid secret error"
+    );
+    expect_eq(
+        std::string_view("bad secret!"),
+        model.secret_field()->text(),
+        "edit invalid secret retained"
+    );
+    expect_eq(
+        std::string_view("ops-draft"),
+        model.label_field()->text(),
+        "edit label draft retained"
+    );
+    expect_eq(
+        original_secret,
+        secret_bytes(*find_in_vault(model, account_id)),
+        "invalid edit did not change secret"
+    );
+
+    // Reveal applies to edit form as well.
+    model.toggle_secret_reveal();
+    const std::string edit_texts = draw_model_texts(model, 1024.0F, 720.0F);
+    expect(
+        edit_texts.find("bad secret!") != std::string::npos,
+        "revealed edit secret drawn"
+    );
+
+    // Cancel discards the draft.
+    model.router()->focus(ui::AppModel::kFormCancelId);
+    send_key(model, ui::KeyCode::Space);
+    expect(
+        model.account_view() == ui::AppModel::AccountView::List,
+        "cancel button returns to list"
+    );
+    expect(model.error_message().empty(), "cancel clears error");
+    expect_eq(
+        std::string_view("ops"),
+        std::string_view(find_in_vault(model, account_id)->label),
+        "cancel discards draft label"
+    );
+}
+
+// --- Keyboard, focus, and pointer flows -----------------------------------
+
+void test_appmodel_keyboard_and_pointer_navigation() {
+    TempDir dir;
+    app::FileVaultStore store(dir.path("vault.aus"));
+    app::VaultService vault(store);
+    std::vector<std::string> clipboard;
+    ui::AppModel model(
+        vault,
+        ui::ThemeMode::Light,
+        {},
+        {},
+        [&clipboard](std::string_view text) { clipboard.emplace_back(text); }
+    );
+    create_vault(model);
+    expect_eq(
+        ui::AppModel::kSearchId,
+        model.router()->focused(),
+        "list starts focused on search"
+    );
+    expect(model.search_field()->focused(), "search field marked focused");
+
+    // Tab order with an empty list skips disabled paging buttons.
+    send_key(model, ui::KeyCode::Tab);
+    expect_eq(
+        ui::AppModel::kAddAccountId,
+        model.router()->focused(),
+        "Tab reaches Add button"
+    );
+    send_key(model, ui::KeyCode::Tab);
+    expect_eq(
+        ui::AppModel::kLockId,
+        model.router()->focused(),
+        "Tab reaches Lock button"
+    );
+    send_key(model, ui::KeyCode::Tab);
+    expect_eq(
+        ui::AppModel::kSearchId,
+        model.router()->focused(),
+        "Tab wraps past disabled paging buttons"
+    );
+    send_key(model, ui::KeyCode::Tab, true);
+    expect_eq(
+        ui::AppModel::kLockId,
+        model.router()->focused(),
+        "Shift+Tab goes backward"
+    );
+
+    // Space activates a focused button.
+    model.router()->focus(ui::AppModel::kAddAccountId);
+    send_key(model, ui::KeyCode::Space);
+    expect(
+        model.account_view() == ui::AppModel::AccountView::AddAccount,
+        "Space activates Add account"
+    );
+    expect_eq(
+        ui::AppModel::kIssuerId,
+        model.router()->focused(),
+        "form starts focused on issuer"
+    );
+    expect(model.issuer_field()->focused(), "issuer field marked focused");
+
+    // Type through routed TextInput and submit with Enter from a field.
+    send_text(model, "Acme");
+    expect_eq(
+        std::string_view("Acme"),
+        model.issuer_field()->text(),
+        "text routed to issuer"
+    );
+    send_key(model, ui::KeyCode::Tab);
+    expect_eq(
+        ui::AppModel::kLabelId,
+        model.router()->focused(),
+        "Tab moves to label field"
+    );
+    send_text(model, "work");
+    send_key(model, ui::KeyCode::Tab);
+    expect_eq(
+        ui::AppModel::kSecretId,
+        model.router()->focused(),
+        "Tab moves to secret field"
+    );
+    send_text(model, "JBSWY3DPEHPK3PXP");
+    send_key(model, ui::KeyCode::Enter);
+    expect(
+        model.account_view() == ui::AppModel::AccountView::List,
+        "Enter in form field saves account"
+    );
+    expect_eq(1u, model.result_count(), "account saved via keyboard");
+    expect_eq(
+        ui::AppModel::kSearchId,
+        model.router()->focused(),
+        "list focus returns to search"
+    );
+
+    // Tab into row actions; Enter copies, then edits.
+    send_key(model, ui::KeyCode::Tab);
+    expect_eq(
+        ui::AppModel::kAddAccountId,
+        model.router()->focused(),
+        "Tab reaches Add with one row"
+    );
+    send_key(model, ui::KeyCode::Tab);
+    expect_eq(
+        ui::AppModel::row_action_id(0, ui::AppModel::kRowActionCopy),
+        model.router()->focused(),
+        "Tab reaches row Copy"
+    );
+    send_key(model, ui::KeyCode::Enter);
+    expect_eq(1u, clipboard.size(), "row Copy activated by Enter");
+    if (!clipboard.empty()) {
+        expect_eq(
+            std::string(model.row(0)->code()),
+            clipboard[0],
+            "row Copy copied the row code"
+        );
+    }
+    send_key(model, ui::KeyCode::Tab);
+    expect_eq(
+        ui::AppModel::row_action_id(0, ui::AppModel::kRowActionEdit),
+        model.router()->focused(),
+        "Tab reaches row Edit"
+    );
+    send_key(model, ui::KeyCode::Enter);
+    expect(
+        model.account_view() == ui::AppModel::AccountView::EditAccount,
+        "row Edit activated by Enter"
+    );
+    send_key(model, ui::KeyCode::Escape);
+    expect(
+        model.account_view() == ui::AppModel::AccountView::List,
+        "Escape cancels edit"
+    );
+    expect_eq(1u, model.result_count(), "cancel keeps account");
+
+    // Space on row Delete opens confirmation; Enter on confirm deletes.
+    model.router()->focus(
+        ui::AppModel::row_action_id(0, ui::AppModel::kRowActionDelete)
+    );
+    send_key(model, ui::KeyCode::Space);
+    expect(
+        model.account_view() == ui::AppModel::AccountView::DeleteConfirm,
+        "Space activates row Delete"
+    );
+    send_key(model, ui::KeyCode::Tab);
+    expect_eq(
+        ui::AppModel::kDeleteConfirmId,
+        model.router()->focused(),
+        "Tab reaches Delete confirm"
+    );
+    send_key(model, ui::KeyCode::Enter);
+    expect(
+        model.account_view() == ui::AppModel::AccountView::List,
+        "Delete confirm returns to list"
+    );
+    expect_eq(0u, model.result_count(), "account deleted via keyboard");
+
+    // Pointer activation works on row buttons, text fields, and buttons.
+    add_account_via_ui(model, "GitHub", "alice", "JBSWY3DPEHPK3PXP");
+    model.arrange(1024.0F, 720.0F);
+    const ui::Rect copy_bounds = model.row(0)->copy_button()->bounds();
+    const ui::Vec2 copy_center{
+        copy_bounds.x + copy_bounds.width / 2.0F,
+        copy_bounds.y + copy_bounds.height / 2.0F
+    };
+    ui::InputEvent pointer_down{};
+    pointer_down.kind     = ui::InputEvent::Kind::PointerDown;
+    pointer_down.position = copy_center;
+    model.handle_event(pointer_down);
+    ui::InputEvent pointer_up = pointer_down;
+    pointer_up.kind           = ui::InputEvent::Kind::PointerUp;
+    model.handle_event(pointer_up);
+    expect_eq(2u, clipboard.size(), "pointer click activates row Copy");
+
+    model.router()->focus(ui::AppModel::kLockId);
+    const ui::Rect search_bounds = model.search_field()->bounds();
+    const ui::Vec2 search_center{
+        search_bounds.x + search_bounds.width / 2.0F,
+        search_bounds.y + search_bounds.height / 2.0F
+    };
+    pointer_down.position = search_center;
+    model.handle_event(pointer_down);
+    expect_eq(
+        ui::AppModel::kSearchId,
+        model.router()->focused(),
+        "pointer down focuses search field"
+    );
+    expect(model.search_field()->focused(), "search field focus synced");
+
+    const ui::Rect add_bounds = model.add_account_button()->bounds();
+    const ui::Vec2 add_center{
+        add_bounds.x + add_bounds.width / 2.0F,
+        add_bounds.y + add_bounds.height / 2.0F
+    };
+    pointer_down.position = add_center;
+    model.handle_event(pointer_down);
+    pointer_up.position = add_center;
+    model.handle_event(pointer_up);
+    expect(
+        model.account_view() == ui::AppModel::AccountView::AddAccount,
+        "pointer click activates Add account"
+    );
+    send_key(model, ui::KeyCode::Escape);
+    expect(
+        model.account_view() == ui::AppModel::AccountView::List,
+        "Escape closes add screen"
+    );
+}
+
+// --- Feedback, clipboard availability, auto-lock --------------------------
+
+void test_appmodel_feedback_and_auto_lock() {
+    TempDir dir;
+    app::FileVaultStore store(dir.path("vault.aus"));
+    TestClock vault_clock;
+    vault_clock.time = std::chrono::steady_clock::now();
+    app::VaultService vault(store, [&vault_clock] { return vault_clock.time; });
+    // No clipboard writer injected: copy reports the platform is unavailable.
+    ui::AppModel model(vault);
+    create_vault(model, "secret pw");
+    expect(
+        vault.state() == app::VaultState::Unlocked,
+        "vault unlocked for feedback test"
+    );
+    add_account_via_ui(model, "GitHub", "alice", "JBSWY3DPEHPK3PXP");
+    expect_eq(1u, model.result_count(), "account exists for auto-lock");
+    const domain::TotpAccount *account = find_in_vault_first(model);
+    expect(account != nullptr, "auto-lock account found");
+    if (account == nullptr) {
+        return;
+    }
+    const std::string account_id = account->id;
+
+    model.copy_account_code(account_id);
+    expect(
+        model.feedback_message().find("unavailable") != std::string::npos,
+        "copy without clipboard reports unavailable"
+    );
+
+    // Typing in search clears transient feedback.
+    model.router()->focus(ui::AppModel::kSearchId);
+    send_text(model, "Git");
+    expect(model.feedback_message().empty(), "search clears feedback");
+    expect_eq(1u, model.result_count(), "search filters to GitHub");
+    erase_chars(model, 3);
+    expect_eq(1u, model.result_count(), "clearing search restores list");
+
+    // Lock through the lock button clears session state.
+    model.router()->focus(ui::AppModel::kLockId);
+    send_key(model, ui::KeyCode::Enter);
+    expect(vault.state() == app::VaultState::Locked, "lock button locks");
+    expect(model.password_field() != nullptr, "unlock screen restored");
+    expect(model.search_field() == nullptr, "list screen removed");
+    expect(model.result_count() == 0u, "results cleared on lock");
+    expect(model.feedback_message().empty(), "feedback cleared on lock");
+    expect(model.error_message().empty(), "error cleared on lock");
+    expect(!model.check_auto_lock(), "locked vault does not auto-lock again");
+
+    // Unlock again and leave a search and form draft open before auto-lock.
+    model.password_field()->insert_text("secret pw");
+    model.submit_primary();
+    expect(
+        vault.state() == app::VaultState::Unlocked,
+        "unlock restores session"
+    );
+    expect_eq(1u, model.result_count(), "account persists across lock");
+    expect_eq(1u, model.visible_row_count(), "row visible after unlock");
+
+    model.router()->focus(ui::AppModel::kSearchId);
+    send_text(model, "Git");
+    model.open_add_account();
+    model.issuer_field()->insert_text("Draft Issuer");
+    expect(
+        model.account_view() == ui::AppModel::AccountView::AddAccount,
+        "form open with draft"
+    );
+
+    vault_clock.time += std::chrono::seconds(10);
+    expect(!model.check_auto_lock(), "no auto-lock before timeout");
+    expect(
+        vault.state() == app::VaultState::Unlocked,
+        "still unlocked before timeout"
+    );
+    vault_clock.time += std::chrono::seconds(300);
+    expect(model.check_auto_lock(), "auto-lock fires from account form");
+    expect(vault.state() == app::VaultState::Locked, "auto-lock locks vault");
+    expect(model.password_field() != nullptr, "unlock screen after auto-lock");
+    expect(
+        model.account_view() == ui::AppModel::AccountView::List,
+        "auto-lock resets account view"
+    );
+    expect(model.issuer_field() == nullptr, "form widgets torn down");
+    expect(model.search_query().empty(), "auto-lock clears search query");
+    expect_eq(0u, model.result_count(), "auto-lock clears results");
+    expect_eq(0u, model.visible_row_count(), "auto-lock clears rows");
+    expect(model.feedback_message().empty(), "auto-lock clears feedback");
+    expect(model.error_message().empty(), "auto-lock clears error");
+
+    model.password_field()->insert_text("secret pw");
+    model.submit_primary();
+    expect(
+        vault.state() == app::VaultState::Unlocked,
+        "unlock after auto-lock"
+    );
+    expect_eq(1u, model.result_count(), "account still stored");
+    expect_eq(
+        std::string_view(""),
+        model.search_query(),
+        "search starts empty after unlock"
+    );
+}
+
+// --- Theme rebuild and window sizes ---------------------------------------
+
+void test_appmodel_theme_and_window_fit() {
+    TempDir dir;
+    app::FileVaultStore store(dir.path("vault.aus"));
+    app::VaultService vault(store);
+    ui::AppModel model(vault, ui::ThemeMode::Light);
+    create_vault(model);
+    expect(model.theme_mode() == ui::ThemeMode::Light, "model starts light");
+
+    // Empty list fits the minimum window.
+    const std::string empty_texts = draw_model_texts(model, 640.0F, 480.0F);
+    expect(model.root() != nullptr, "empty list root exists");
+    if (model.root() != nullptr) {
+        const ui::Rect card = model.root()->bounds();
+        expect(card.y >= 0.0F, "empty list card not above window");
+        expect(card.bottom() <= 480.0F, "empty list card fits min height");
+    }
+    expect(
+        empty_texts.find("No accounts yet.") != std::string::npos,
+        "empty hint fits"
+    );
+
+    // Three long rows still fit 640x480 and stay within the draw budget.
+    add_account_via_ui(
+        model,
+        "Very Long Issuer Name For Testing",
+        "very-long-label@example.com",
+        "JBSWY3DPEHPK3PXP"
+    );
+    add_account_via_ui(
+        model,
+        "GitHub",
+        "alice@example.com",
+        "GEZDGNBVGY3TQOJQ"
+    );
+    add_account_via_ui(model, "GitLab", "bob@example.com", "MFRGGZDFMZTWQ2LK");
+    expect_eq(3u, model.visible_row_count(), "three rows on min window");
+    std::size_t command_count = 0;
+    bool full                 = false;
+    const std::string small_texts =
+        draw_model_texts(model, 640.0F, 480.0F, &command_count, &full);
+    expect(command_count > 0, "list emits draw commands");
+    expect(
+        command_count < ui::AppModel::kDrawCommandCount,
+        "draw list not full"
+    );
+    expect(!full, "draw list has headroom");
+    expect(
+        small_texts.find("\xE2\x80\xA6") != std::string::npos,
+        "long issuer truncated with ellipsis"
+    );
+    const std::string code(model.row(0)->code());
+    if (code.size() == 6) {
+        const std::string formatted = code.substr(0, 3) + " " + code.substr(3);
+        expect(
+            small_texts.find(formatted) != std::string::npos,
+            "min window draws formatted code"
+        );
+    }
+    if (model.root() != nullptr) {
+        const ui::Rect card = model.root()->bounds();
+        expect(card.y >= 0.0F, "three-row card starts inside min window");
+        expect(card.bottom() <= 480.0F, "three-row card fits 480 height");
+        expect(card.x >= 0.0F && card.right() <= 640.0F, "card fits min width");
+    }
+
+    // 1280x1024 centers the list card and fits.
+    model.arrange(1280.0F, 1024.0F);
+    if (model.root() != nullptr) {
+        const ui::Rect card = model.root()->bounds();
+        expect(card.width <= 720.0F, "list card capped at its max width");
+        expect(
+            card.x + card.width / 2.0F > 639.0F &&
+                card.x + card.width / 2.0F < 641.0F,
+            "list card centered in large window"
+        );
+        expect(card.bottom() <= 1024.0F, "list card fits 1024 height");
+    }
+
+    // Form and delete screens also fit the minimum window.
+    const domain::TotpAccount *first_account = find_in_vault_first(model);
+    expect(first_account != nullptr, "account available for delete screen");
+    if (first_account == nullptr) {
+        return;
+    }
+    const std::string first_id = first_account->id;
+    model.open_add_account();
+    model.arrange(640.0F, 480.0F);
+    if (model.root() != nullptr) {
+        const ui::Rect card = model.root()->bounds();
+        expect(card.y >= 0.0F, "form card starts inside min window");
+        expect(card.bottom() <= 480.0F, "form card fits 480 height");
+    }
+    model.cancel_form();
+    model.open_delete_account(first_id);
+    model.arrange(640.0F, 480.0F);
+    if (model.root() != nullptr) {
+        const ui::Rect card = model.root()->bounds();
+        expect(card.y >= 0.0F, "delete card starts inside min window");
+        expect(card.bottom() <= 480.0F, "delete card fits 480 height");
+    }
+    model.cancel_form();
+
+    // Search state survives a theme rebuild and switching to dark.
+    model.router()->focus(ui::AppModel::kSearchId);
+    send_text(model, "Git");
+    expect_eq(2u, model.result_count(), "search matches GitHub and GitLab");
+    model.set_theme_mode(ui::ThemeMode::Dark);
+    expect(
+        model.theme_mode() == ui::ThemeMode::Dark,
+        "theme mode switches to dark"
+    );
+    expect_eq(
+        ui::theme_for(ui::ThemeMode::Dark).background,
+        model.theme().background,
+        "dark theme colors applied"
+    );
+    expect(
+        vault.state() == app::VaultState::Unlocked,
+        "theme switch keeps vault unlocked"
+    );
+    expect_eq(
+        std::string_view("Git"),
+        model.search_query(),
+        "search query survives theme rebuild"
+    );
+    expect(
+        model.search_field() != nullptr &&
+            model.search_field()->text() == "Git",
+        "search field text restored after rebuild"
+    );
+    expect_eq(2u, model.result_count(), "filtered results survive rebuild");
+    expect_eq(2u, model.visible_row_count(), "filtered rows survive rebuild");
+
+    ui::FrameArena arena(std::size_t{96} * 1024);
+    model.arrange(1024.0F, 720.0F);
+    ui::DrawList list(&arena, ui::AppModel::kDrawCommandCount);
+    model.update(0.016, &arena);
+    model.draw(&list);
+    expect(!list.empty(), "dark screen draws commands");
+    if (!list.empty()) {
+        expect_eq(
+            ui::theme_for(ui::ThemeMode::Dark).background,
+            list.commands()[0].color,
+            "dark background color drawn"
+        );
+    }
+
+    // Lock screen obeys the dark theme too.
+    model.lock_vault();
+    expect(model.password_field() != nullptr, "unlock screen in dark");
+    arena.reset();
+    model.arrange(640.0F, 480.0F);
+    ui::DrawList unlock_list_dark(&arena, ui::AppModel::kDrawCommandCount);
+    model.update(0.016, &arena);
+    model.draw(&unlock_list_dark);
+    expect(!unlock_list_dark.empty(), "dark unlock screen draws");
+    if (!unlock_list_dark.empty()) {
+        expect_eq(
+            ui::theme_for(ui::ThemeMode::Dark).background,
+            unlock_list_dark.commands()[0].color,
+            "dark unlock background drawn"
+        );
+    }
+
+    model.password_field()->insert_text("pw");
+    model.submit_primary();
+    expect(
+        vault.state() == app::VaultState::Unlocked,
+        "unlock after theme test"
+    );
+    model.set_theme_mode(ui::ThemeMode::Light);
+    expect(
+        model.theme_mode() == ui::ThemeMode::Light,
+        "theme switches back to light"
+    );
+    expect_eq(3u, model.result_count(), "all accounts after lock cycle");
+}
+
 } // namespace
 
 int main() {
@@ -529,7 +2000,17 @@ int main() {
         test_appmodel_text_routing();
         test_appmodel_auto_lock();
         test_appmodel_draw_emits_screen();
+        test_appmodel_account_list_and_crud();
+        test_appmodel_totp_rollover();
+        test_appmodel_account_form_validation();
+        test_appmodel_keyboard_and_pointer_navigation();
+        test_appmodel_feedback_and_auto_lock();
+        test_appmodel_theme_and_window_fit();
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "EXCEPTION: %s\n", error.what());
+        return 1;
     } catch (...) {
+        std::fprintf(stderr, "EXCEPTION: unknown\n");
         return 1;
     }
     return g_failures == 0 ? 0 : 1;

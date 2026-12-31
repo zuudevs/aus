@@ -140,8 +140,10 @@ on; nothing here depends on SDL.
   `draw`) with three branches — `StaticWidget` (non-interactive leaf),
   `InteractiveWidget` (owns an `InteractionFlags` bitmask, a resolved
   `VisualState`, and a `StateSkins<VisualState>` table), and `Container`
-  (owns and stacks child widgets). Widgets carry stable `WidgetId`s and hold no
-  heap resources.
+  (owns and stacks child widgets). `Container::clear_children` recycles a
+  screen-owned child pool between updates, and `HorizontalContainer` shares
+  remaining row width among stretch children. Widgets carry stable `WidgetId`s
+  and hold no heap resources.
 - `skins.hpp`: `Skin` (colors plus border/corner geometry) and
   `StateSkins<StateEnum>`, a bounds-safe state-indexed lookup whose default
   state lives at index 0. The focus indicator is a separate `FocusRing` overlay,
@@ -191,19 +193,28 @@ The functional UI builds on the foundation as a desktop application layer
   roles (background, surface, primary, error, …) and exposes WCAG luminance and
   contrast-ratio helpers.
 - `ui/widgets.*`: `Label`, `Button`, and `TextField` (masked single-line input
-  with a placeholder) built on the foundation; each keeps its text in a fixed
-  internal buffer so widgets stay heap-free.
-- `ui/app_model.*`: a headless `AppModel` that drives the vault flow — the
-  create / unlock / lock screens, inline validation, routing typed text and keys
-  to the focused field, the focus-ring overlay, and inactivity auto-lock. It owns
-  no SDL, so the flow is unit-testable without a window system.
+  with a placeholder), plus the composite `AccountRow` (issuer/label with
+  UTF-8-safe truncation, grouped code, countdown material, Copy/Edit/Delete
+  buttons) and the `countdown_material` frame mapper. Each keeps its text in a
+  fixed internal buffer so widgets stay heap-free.
+- `ui/app_model.*`: a headless `AppModel` that drives the vault and account
+  flows — create / unlock / lock, the paged account list with issuer/label
+  search, masked secrets with explicit reveal, TOTP codes refreshed from
+  per-account `TotpRuntime` instances with a monotonic countdown ring,
+  add/edit/delete screens whose invalid input keeps the draft and shows inline
+  errors, a generic focus-ring overlay, keyboard/mouse/wheel navigation, and
+  inactivity auto-lock from any screen. Copying a code passes the raw code to an
+  injected clipboard callback and is never logged or persisted. Auto-lock and
+  lock clear session state. It owns no SDL, so the flow is unit-testable without
+  a window system.
 - `src/ui/application.cpp`: the SDL host — window creation, the event loop that
-  translates SDL events into `InputEvent`s, and the per-frame pipeline
-  (auto-lock check → arrange → reset `FrameArena` → update → draw → batch →
-  render → present), plus asset and vault path resolution.
+  translates SDL events into `InputEvent`s (including wheel scrolling and Space),
+  the per-frame pipeline (auto-lock check → arrange → reset `FrameArena` →
+  update → draw → batch → render → present), asset and vault path resolution,
+  and the clipboard adapter (`SDL_SetClipboardText` confined here, injected into
+  `AppModel` as a callback).
 
-The account list, add/edit/delete, backup UI, and theme contrast polish are the
-later parts of #7.
+The encrypted backup UI and theme contrast polish are the remaining part of #7.
 
 ## Code generation pipeline
 

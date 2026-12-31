@@ -22,6 +22,7 @@ enum class KeyCode : std::uint8_t {
     Right,
     Up,
     Down,
+    Space,
 };
 
 /// A raw input event before routing. Positions are in UI coordinates; `text`
@@ -35,6 +36,7 @@ struct InputEvent {
         KeyDown,
         KeyUp,
         TextInput,
+        Scroll,
         Tick,
     };
 
@@ -44,6 +46,8 @@ struct InputEvent {
     std::string_view text;
     bool shift        = false;
     double delta_time = 0.0;
+    /// Wheel delta in notches; positive scrolls up / toward earlier content.
+    double scroll_y   = 0.0;
 };
 
 /// Kinds of action the router emits. Widgets never hold callbacks; the app
@@ -125,6 +129,9 @@ public:
     /// Moves focus to the next / previous focusable widget, wrapping around.
     void focus_next();
     void focus_previous();
+    /// Moves focus to the enabled focusable widget with `id`, if present.
+    /// Emits `FocusChanged` when focus moved; returns whether it was found.
+    bool focus(WidgetId id);
 
     /// Clears hover, focus, and capture (for example when the screen rebuilds).
     void reset() noexcept {

@@ -11,7 +11,9 @@
 #include <aus/desktop/ui/input.hpp>
 #include <aus/desktop/ui/resources.hpp>
 #include <aus/desktop/ui/skins.hpp>
+#include <aus/desktop/ui/theme.hpp>
 #include <aus/desktop/ui/widget.hpp>
+#include <aus/desktop/ui/widgets.hpp>
 
 #include <cstdio>
 #include <string>
@@ -704,6 +706,294 @@ void test_text_cache() {
     expect_eq(0u, cache.used_bytes(), "reset rewinds buffer");
 }
 
+// --- HorizontalContainer --------------------------------------------------
+
+void test_horizontal_container_layout() {
+    ui::ScreenArena arena(8192);
+    ui::HorizontalContainer *row = arena.make<ui::HorizontalContainer>();
+    ui::StaticWidget *fixed      = arena.make<ui::StaticWidget>();
+    ui::StaticWidget *stretch_a  = arena.make<ui::StaticWidget>();
+    ui::StaticWidget *stretch_b  = arena.make<ui::StaticWidget>();
+    expect(
+        row != nullptr && fixed != nullptr && stretch_a != nullptr &&
+            stretch_b != nullptr,
+        "horizontal widgets allocated"
+    );
+    if (row == nullptr || fixed == nullptr || stretch_a == nullptr ||
+        stretch_b == nullptr) {
+        return;
+    }
+    fixed->set_preferred_size({100.0F, 30.0F});
+    stretch_a->set_preferred_size({50.0F, 20.0F});
+    stretch_b->set_preferred_size({50.0F, 24.0F});
+    row->set_padding(10.0F);
+    row->set_gap(4.0F);
+    row->add_child(fixed, false);
+    row->add_child(stretch_a, true);
+    row->add_child(stretch_b, true);
+    expect_eq(3u, row->child_count(), "horizontal row holds children");
+
+    const ui::Vec2 measured = row->measure({-1.0F, -1.0F});
+    expect_eq(128.0F, measured.x, "measure counts padding, gap, fixed only");
+    expect_eq(50.0F, measured.y, "measure uses tallest child plus padding");
+
+    row->arrange({0.0F, 0.0F, 300.0F, 60.0F});
+    expect_eq(100.0F, fixed->bounds().width, "fixed child keeps its width");
+    expect_eq(86.0F, stretch_a->bounds().width, "stretch shares remaining");
+    expect_eq(86.0F, stretch_b->bounds().width, "stretch shares equally");
+    expect_eq(10.0F, fixed->bounds().x, "first child starts after padding");
+    expect_eq(114.0F, stretch_a->bounds().x, "gap applied between children");
+    expect_eq(204.0F, stretch_b->bounds().x, "third child follows second");
+    expect_eq(10.0F, fixed->bounds().y, "children aligned to content top");
+    expect_eq(40.0F, fixed->bounds().height, "children take content height");
+
+    // A row narrower than its fixed children does not give negative widths.
+    row->arrange({0.0F, 0.0F, 60.0F, 60.0F});
+    expect(stretch_a->bounds().width >= 0.0F, "stretch width never negative");
+    expect(stretch_b->bounds().width >= 0.0F, "stretch width never negative");
+}
+
+void test_container_clear_children() {
+    ui::ScreenArena arena(4096);
+    ui::Container *root      = arena.make<ui::Container>();
+    ui::StaticWidget *first  = arena.make<ui::StaticWidget>();
+    ui::StaticWidget *second = arena.make<ui::StaticWidget>();
+    expect(
+        root != nullptr && first != nullptr && second != nullptr,
+        "clear-children widgets allocated"
+    );
+    if (root == nullptr || first == nullptr || second == nullptr) {
+        return;
+    }
+    first->set_preferred_size({10.0F, 10.0F});
+    second->set_preferred_size({10.0F, 10.0F});
+    root->add_child(first);
+    root->add_child(second);
+    expect_eq(2u, root->child_count(), "two children added");
+    root->clear_children();
+    expect_eq(0u, root->child_count(), "clear_children empties container");
+    expect_eq(0.0F, root->measure({-1.0F, -1.0F}).y, "empty measures zero");
+}
+
+// --- Disabled focus handling ---------------------------------------------
+
+void test_input_disabled_skipped_in_focus() {
+    ui::ScreenArena arena(8192);
+    ui::InteractiveWidget *first =
+        make_button(arena, 40, {0, 0, 100, 30}, ui::InteractionFlag::Focusable);
+    ui::InteractiveWidget *disabled =
+        make_button(arena, 41, {0, 0, 100, 30}, ui::InteractionFlag::Focusable);
+    ui::InteractiveWidget *last =
+        make_button(arena, 42, {0, 0, 100, 30}, ui::InteractionFlag::Focusable);
+    expect(
+        first != nullptr && disabled != nullptr && last != nullptr,
+        "focus widgets allocated"
+    );
+    if (first == nullptr || disabled == nullptr || last == nullptr) {
+        return;
+    }
+    disabled->set_enabled(false);
+
+    ui::Container *root = arena.make<ui::Container>();
+    expect(root != nullptr, "focus root allocated");
+    if (root == nullptr) {
+        return;
+    }
+    root->add_child(first);
+    root->add_child(disabled);
+    root->add_child(last);
+
+    ui::InputRouter router(root);
+    router.focus_next();
+    expect_eq(40u, router.focused(), "first focusable focused");
+    router.focus_next();
+    expect_eq(42u, router.focused(), "disabled widget skipped by Tab");
+    router.focus_next();
+    expect_eq(40u, router.focused(), "wrap skips disabled widget");
+
+    // Direct focus refuses disabled targets.
+    expect(!router.focus(41), "focus(id) rejects disabled widget");
+    expect_eq(40u, router.focused(), "focus unchanged after rejection");
+    expect(router.focus(42), "focus(id) accepts enabled widget");
+    expect_eq(42u, router.focused(), "direct focus moved");
+
+    // Keys and text are not routed while the focused widget is disabled.
+    router.commands().clear();
+    last->set_enabled(false);
+    router.handle(
+        {.kind = ui::InputEvent::Kind::KeyDown, .key = ui::KeyCode::Enter}
+    );
+    router.handle({.kind = ui::InputEvent::Kind::TextInput, .text = "x"});
+    expect(router.commands().empty(), "disabled focus receives no actions");
+}
+
+// --- AccountRow and countdown --------------------------------------------
+
+void test_countdown_material_mapping() {
+    expect_eq(
+        vars::MaterialId::kTimerFrame60,
+        ui::countdown_material(0),
+        "start of step shows frame 60"
+    );
+    expect_eq(
+        vars::MaterialId::kTimerFrame60,
+        ui::countdown_material(16),
+        "frame 60 covers first ~1/60 of step"
+    );
+    expect_eq(
+        vars::MaterialId::kTimerFrame59,
+        ui::countdown_material(17),
+        "next tick drops to frame 59"
+    );
+    expect_eq(
+        vars::MaterialId::kTimerFrame30,
+        ui::countdown_material(500),
+        "halfway shows frame 30"
+    );
+    expect_eq(
+        vars::MaterialId::kTimerFrame02,
+        ui::countdown_material(983),
+        "near rollover shows frame 2"
+    );
+    expect_eq(
+        vars::MaterialId::kTimerFrame01,
+        ui::countdown_material(984),
+        "last slice shows frame 1"
+    );
+    expect_eq(
+        vars::MaterialId::kTimerFrame01,
+        ui::countdown_material(999),
+        "end of step shows frame 1"
+    );
+    expect_eq(
+        vars::MaterialId::kTimerFrame01,
+        ui::countdown_material(5000),
+        "out-of-range progress clamps to frame 1"
+    );
+}
+
+void test_account_row_widget() {
+    const ui::Theme theme = ui::theme_for(ui::ThemeMode::Light);
+    ui::ScreenArena arena(8192);
+    ui::AccountRow *row = arena.make<ui::AccountRow>();
+    expect(row != nullptr, "account row allocated");
+    if (row == nullptr) {
+        return;
+    }
+    row->set_theme(theme);
+
+    // Inactive rows take no space and expose no children.
+    expect_eq(0.0F, row->measure({-1.0F, -1.0F}).y, "inactive row measures 0");
+    expect(row->children_span().empty(), "inactive row has no children");
+    expect(!row->copy_button()->enabled(), "inactive row buttons disabled");
+
+    row->set_active(true);
+    expect_eq(
+        ui::AccountRow::kPreferredHeight,
+        row->measure({-1.0F, -1.0F}).y,
+        "active row preferred height"
+    );
+    row->arrange({0.0F, 0.0F, 600.0F, ui::AccountRow::kPreferredHeight});
+    expect_eq(3u, row->children_span().size(), "active row exposes buttons");
+    expect(row->copy_button()->enabled(), "active row buttons enabled");
+
+    const ui::Rect copy   = row->copy_button()->bounds();
+    const ui::Rect edit   = row->edit_button()->bounds();
+    const ui::Rect remove = row->delete_button()->bounds();
+    expect(copy.x < edit.x && edit.x < remove.x, "buttons left to right");
+    expect(remove.right() <= 600.0F, "buttons stay inside row");
+    expect(remove.bottom() <= ui::AccountRow::kPreferredHeight, "inside row");
+    expect(remove.right() == 590.0F, "buttons keep right padding");
+
+    row->set_code("123456");
+    expect_eq(std::string_view("123456"), row->code(), "raw code retained");
+    row->set_code("12345678");
+    expect_eq(
+        std::string_view("12345678"),
+        row->code(),
+        "eight-digit raw code retained"
+    );
+    row->set_code("1234567");
+    row->set_account("Very long issuer name that gets clipped", "label");
+    row->set_progress_permille(500);
+
+    ui::FrameArena frame(8192);
+    ui::DrawList list(&frame, 32);
+    row->draw(ui::DrawContext{.draw_list = &list});
+    expect(list.size() > 0, "active row draws commands");
+
+    std::string texts;
+    vars::MaterialId timer_material = vars::MaterialId::kIconAdd;
+    bool saw_timer                  = false;
+    for (const ui::DrawCommand &command : list.commands()) {
+        if (command.kind == ui::DrawCommandKind::Text) {
+            texts.append(command.text);
+        } else if (command.kind == ui::DrawCommandKind::Icon) {
+            saw_timer      = true;
+            timer_material = command.material;
+        }
+    }
+    expect(
+        texts.find("1234567") != std::string::npos,
+        "seven-digit code drawn without grouping"
+    );
+    expect(
+        texts.find("Very long issuer name") != std::string::npos,
+        "issuer drawn"
+    );
+    expect(
+        texts.find("\xE2\x80\xA6") != std::string::npos,
+        "overlong issuer truncated with ellipsis"
+    );
+    expect(saw_timer, "row draws countdown timer icon");
+    expect_eq(
+        vars::MaterialId::kTimerFrame30,
+        timer_material,
+        "timer icon follows progress permille"
+    );
+
+    // Grouping and UTF-8 safe truncation.
+    ui::DrawList grouped(&frame, 32);
+    row->set_code("12345678");
+    const std::string long_label =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    row->set_account("issuer", long_label);
+    row->set_progress_permille(999);
+    row->draw(ui::DrawContext{.draw_list = &grouped});
+    std::string grouped_text;
+    vars::MaterialId last_timer = vars::MaterialId::kIconAdd;
+    for (const ui::DrawCommand &command : grouped.commands()) {
+        if (command.kind == ui::DrawCommandKind::Text) {
+            grouped_text.append(command.text);
+        } else if (command.kind == ui::DrawCommandKind::Icon) {
+            last_timer = command.material;
+        }
+    }
+    expect(
+        grouped_text.find("1234 5678") != std::string::npos,
+        "eight-digit code groups at the midpoint"
+    );
+    expect(
+        grouped_text.find("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN") !=
+            std::string::npos,
+        "label keeps first 40 code points"
+    );
+    expect(
+        grouped_text.find("OPQRSTUVWXYZ") == std::string::npos,
+        "label tail is truncated"
+    );
+    expect_eq(
+        vars::MaterialId::kTimerFrame01,
+        last_timer,
+        "timer reaches the last frame before rollover"
+    );
+
+    row->set_active(false);
+    grouped.reset();
+    row->draw(ui::DrawContext{.draw_list = &grouped});
+    expect_eq(0u, grouped.size(), "inactive row draws nothing");
+}
+
 } // namespace
 
 int main() {
@@ -725,6 +1015,11 @@ int main() {
         test_input_keyboard_and_text();
         test_input_disabled_state();
         test_text_cache();
+        test_horizontal_container_layout();
+        test_container_clear_children();
+        test_input_disabled_skipped_in_focus();
+        test_countdown_material_mapping();
+        test_account_row_widget();
     } catch (...) {
         return 1;
     }
