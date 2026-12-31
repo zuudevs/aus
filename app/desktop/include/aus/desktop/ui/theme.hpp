@@ -1,6 +1,6 @@
 #pragma once
 
-#include <aus/desktop/ui/geometry.hpp>
+#include <aus/desktop/ui/color.hpp>
 
 #include <cstdint>
 

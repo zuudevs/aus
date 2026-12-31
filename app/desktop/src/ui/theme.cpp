@@ -3,50 +3,17 @@
 #include <vars/palette.hpp>
 
 #include <cmath>
-#include <cstddef>
+#include <cstdint>
 #include <utility>
 
 namespace aus::desktop::ui {
 
 namespace {
 
-int hex_value(char character) noexcept {
-    if (character >= '0' && character <= '9') {
-        return character - '0';
-    }
-    if (character >= 'a' && character <= 'f') {
-        return character - 'a' + 10;
-    }
-    if (character >= 'A' && character <= 'F') {
-        return character - 'A' + 10;
-    }
-    return -1;
-}
-
-Color parse_hex(const char *hex) noexcept {
-    Color color{};
-    if (hex == nullptr || hex[0] != '#') {
-        return color;
-    }
-    unsigned channels[3] = {0, 0, 0};
-    for (std::size_t index = 0; index < 3; ++index) {
-        const int high = hex_value(hex[1 + index * 2]);
-        const int low  = hex_value(hex[2 + index * 2]);
-        if (high < 0 || low < 0) {
-            return Color{};
-        }
-        channels[index] =
-            (static_cast<unsigned>(high) << 4U) | static_cast<unsigned>(low);
-    }
-    color.red   = static_cast<std::uint8_t>(channels[0]);
-    color.green = static_cast<std::uint8_t>(channels[1]);
-    color.blue  = static_cast<std::uint8_t>(channels[2]);
-    color.alpha = 255;
-    return color;
-}
-
 Color palette_color(vars::PaletteId id) noexcept {
-    return parse_hex(vars::kPalette[static_cast<unsigned char>(id)]);
+    const auto parsed =
+        parse_hex_color(vars::kPalette[static_cast<unsigned char>(id)]);
+    return parsed.value_or(Color{});
 }
 
 } // namespace

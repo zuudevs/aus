@@ -1,6 +1,6 @@
 #pragma once
 
-#include <cstdint>
+#include <aus/desktop/ui/color.hpp>
 
 namespace aus::desktop::ui {
 
@@ -26,20 +26,6 @@ struct Rect {
     [[nodiscard]] constexpr bool intersects(const Rect &other) const noexcept {
         return x < other.right() && other.x < right() && y < other.bottom() &&
                other.y < bottom();
-    }
-};
-
-/// 8-bit RGBA color used by skins and draw commands.
-struct Color {
-    std::uint8_t red   = 0;
-    std::uint8_t green = 0;
-    std::uint8_t blue  = 0;
-    std::uint8_t alpha = 255;
-
-    friend constexpr bool
-    operator==(const Color &lhs, const Color &rhs) noexcept {
-        return lhs.red == rhs.red && lhs.green == rhs.green &&
-               lhs.blue == rhs.blue && lhs.alpha == rhs.alpha;
     }
 };
 

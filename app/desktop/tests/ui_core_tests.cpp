@@ -5,6 +5,7 @@
 // widget layer.
 
 #include <aus/desktop/ui/arenas.hpp>
+#include <aus/desktop/ui/color.hpp>
 #include <aus/desktop/ui/draw_list.hpp>
 #include <aus/desktop/ui/geometry.hpp>
 #include <aus/desktop/ui/input.hpp>
@@ -60,6 +61,67 @@ void expect_eq(
 constexpr ui::Color kRed{255, 0, 0, 255};
 constexpr ui::Color kGreen{0, 255, 0, 255};
 constexpr ui::Color kBlue{0, 0, 255, 255};
+
+// --- Color parsing --------------------------------------------------------
+
+void test_color_parsing() {
+    // The parser is usable in constant expressions (design tokens are static).
+    static_assert(ui::parse_hex_color("#005C55").has_value());
+    static_assert(
+        ui::parse_hex_color("#005C55") == ui::Color{0x00, 0x5C, 0x55, 255}
+    );
+    static_assert(!ui::parse_hex_color("#GGGGGG").has_value());
+
+    struct ValidCase {
+        std::string_view text;
+        ui::Color expected;
+    };
+    constexpr ValidCase kValidCases[] = {
+        {"#005C55", {0x00, 0x5C, 0x55, 255}},
+        {"005C55", {0x00, 0x5C, 0x55, 255}},
+        {"#005C5580", {0x00, 0x5C, 0x55, 0x80}},
+        {"005C5580", {0x00, 0x5C, 0x55, 0x80}},
+        {"#aBcDeF", {0xAB, 0xCD, 0xEF, 255}},
+        {"AbCdEf12", {0xAB, 0xCD, 0xEF, 0x12}},
+        {"#FFFFFF", {255, 255, 255, 255}},
+        {"#00000000", {0, 0, 0, 0}},
+    };
+    for (const ValidCase &entry : kValidCases) {
+        const auto parsed = ui::parse_hex_color(entry.text);
+        expect(parsed.has_value(), "valid hex color parses");
+        if (parsed.has_value()) {
+            expect_eq(entry.expected, *parsed, "parsed hex color matches");
+        }
+    }
+
+    constexpr std::string_view kInvalidCases[] = {
+        "",
+        "#",
+        "#FFF",
+        "FFF",
+        "#FF000",
+        "FF000",
+        "FF00001",
+        "#FF00001",
+        "##FF0000",
+        "xFF0000",
+        "#GG0000",
+        "#FF00G0",
+        " #FF0000",
+        "#FF0000 ",
+        std::string_view(
+            "#FF\0"
+            "000",
+            7
+        ),
+    };
+    for (const std::string_view text : kInvalidCases) {
+        expect(
+            !ui::parse_hex_color(text).has_value(),
+            "malformed hex color rejected"
+        );
+    }
+}
 
 // --- InteractionFlags -----------------------------------------------------
 
@@ -646,6 +708,7 @@ void test_text_cache() {
 
 int main() {
     try {
+        test_color_parsing();
         test_interaction_flags();
         test_state_skins();
         test_focus_ring();

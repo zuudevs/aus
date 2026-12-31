@@ -1,5 +1,7 @@
 #include "sdl_renderer.hpp"
 
+#include "sdl_color.hpp"
+
 #include <SDL3_image/SDL_image.h>
 
 #include <vars/atlas.hpp>
@@ -195,12 +197,13 @@ void SdlRenderer::draw_solid_rect(const DrawCommand &command) {
     };
     const Color &color = command.color;
     if (command.corner_radius <= 0.0F || atlas_ == nullptr) {
+        const SDL_Color sdl_color = convert_into<SDL_Color>(color);
         SDL_SetRenderDrawColor(
             renderer_,
-            color.red,
-            color.green,
-            color.blue,
-            color.alpha
+            sdl_color.r,
+            sdl_color.g,
+            sdl_color.b,
+            sdl_color.a
         );
         SDL_RenderFillRect(renderer_, &dst);
         return;
@@ -256,9 +259,8 @@ void SdlRenderer::draw_text(const DrawCommand &command) {
     if (font == nullptr || command.text.empty()) {
         return;
     }
-    const Color &color = command.color;
-    const SDL_Color sdl_color{color.red, color.green, color.blue, color.alpha};
-    SDL_Surface *surface = TTF_RenderText_Blended(
+    const SDL_Color sdl_color = convert_into<SDL_Color>(command.color);
+    SDL_Surface *surface      = TTF_RenderText_Blended(
         font,
         command.text.data(),
         static_cast<int>(command.text.size()),

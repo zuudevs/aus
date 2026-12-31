@@ -280,6 +280,22 @@ if(AUS_BUILD_TESTS)
 	aus_desktop_enable_warnings(aus_desktop_ui_app_tests)
 	aus_desktop_copy_runtime_dlls(aus_desktop_ui_app_tests)
 	add_test(NAME desktop.ui.app COMMAND aus_desktop_ui_app_tests)
+
+	# Color -> SDL conversion specializations live at the renderer boundary;
+	# this is the one UI test target that links SDL3 directly.
+	add_executable(aus_desktop_sdl_color_tests
+		"${CMAKE_CURRENT_SOURCE_DIR}/tests/sdl_color_tests.cpp"
+	)
+	target_include_directories(aus_desktop_sdl_color_tests PRIVATE
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/ui"
+	)
+	target_link_libraries(aus_desktop_sdl_color_tests PRIVATE
+		aus_desktop_ui
+		SDL3::SDL3
+	)
+	aus_desktop_enable_warnings(aus_desktop_sdl_color_tests)
+	aus_desktop_copy_runtime_dlls(aus_desktop_sdl_color_tests)
+	add_test(NAME desktop.ui.sdl_color COMMAND aus_desktop_sdl_color_tests)
 endif()
 
 message(STATUS "Desktop version: ${AUS_DESKTOP_VERSION}")

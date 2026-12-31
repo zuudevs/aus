@@ -180,6 +180,13 @@ The functional UI builds on the foundation as a desktop application layer
   stretches), text is rendered with SDL_ttf using per-`TextStyleId` font
   resolution and left/center/right alignment, and icons come from the
   `atlas.svg` sheet loaded once at startup through SDL3_image's `IMG_LoadSVG_IO`.
+- `ui/color.hpp`: the single canonical `Color` type plus the `constexpr`
+  `parse_hex_color` parser (`#RRGGBB`, `#RRGGBBAA`, with or without `#`;
+  validated, returning `std::optional`). `ColorConverter<Target>` /
+  `convert_into<Target>` is the conversion customization point; target layers
+  specialize it next to their own API (the SDL specializations for `SDL_Color`
+  and `SDL_FColor` live in `src/ui/sdl_color.hpp`), so `color.hpp` stays free of
+  renderer dependencies.
 - `ui/theme.*`: maps the generated light/dark `vars::kPalette` tokens to semantic
   roles (background, surface, primary, error, …) and exposes WCAG luminance and
   contrast-ratio helpers.
@@ -262,6 +269,7 @@ for the full policy.
 | Desktop backup | `app/desktop/tests/backup_tests.cpp` | CTest `desktop.backup` |
 | Desktop UI foundation | `app/desktop/tests/ui_core_tests.cpp` | CTest `desktop.ui` |
 | Desktop UI app layer | `app/desktop/tests/ui_app_tests.cpp` | CTest `desktop.ui.app` |
+| SDL color conversion | `app/desktop/tests/sdl_color_tests.cpp` | CTest `desktop.ui.sdl_color` |
 | Tooling | `tools/*/tests/` | `python -m unittest discover -s tools -t . -p "test_*.py"` |
 | Formatting / static analysis | `format_check` and `tidy` targets | clang-format, clang-tidy |
 

@@ -6,10 +6,14 @@
 #include <aus/desktop/application/file_vault_store.hpp>
 #include <aus/desktop/application/vault_service.hpp>
 #include <aus/desktop/ui/app_model.hpp>
+#include <aus/desktop/ui/color.hpp>
 #include <aus/desktop/ui/theme.hpp>
 #include <aus/desktop/ui/widgets.hpp>
 
+#include <vars/palette.hpp>
+
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -131,6 +135,22 @@ void test_theme_colors() {
 
     // Light and dark differ.
     expect(!(light.background == dark.background), "themes differ");
+}
+
+void test_palette_tokens_parse() {
+    constexpr std::size_t count =
+        static_cast<std::size_t>(vars::PaletteId::Size);
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto parsed = ui::parse_hex_color(vars::kPalette[index]);
+        expect(parsed.has_value(), "generated palette token parses");
+        if (parsed.has_value()) {
+            expect_eq(
+                255,
+                static_cast<int>(parsed->alpha),
+                "generated palette token is opaque"
+            );
+        }
+    }
 }
 
 void test_theme_contrast() {
@@ -500,6 +520,7 @@ void test_appmodel_draw_emits_screen() {
 int main() {
     try {
         test_theme_colors();
+        test_palette_tokens_parse();
         test_theme_contrast();
         test_text_field_editing();
         test_text_field_draw();
