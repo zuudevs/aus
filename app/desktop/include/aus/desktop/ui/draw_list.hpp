@@ -20,6 +20,14 @@ enum class DrawCommandKind : std::uint8_t {
     Text,
 };
 
+/// Horizontal alignment the renderer applies when placing text inside a
+/// command's `dest` rectangle. Text is vertically centered within `dest`.
+enum class TextAlign : std::uint8_t {
+    Left,
+    Center,
+    Right,
+};
+
 /// One renderer-agnostic draw primitive. Commands are emitted by widgets in
 /// paint order and later grouped into batches by `DrawBatcher`. Text and icon
 /// references use the generated `MaterialId` / `TextStyleId` handles; the text
@@ -32,6 +40,7 @@ struct DrawCommand {
     vars::MaterialId material{};
     vars::TextStyleId text_style{};
     std::string_view text;
+    TextAlign text_align = TextAlign::Left;
 };
 
 /// An ordered list of draw commands backed by a `FrameArena`.
@@ -55,7 +64,8 @@ public:
         Rect dest,
         vars::TextStyleId text_style,
         std::string_view text,
-        Color color
+        Color color,
+        TextAlign align = TextAlign::Left
     );
 
     /// Drops every command but keeps the buffer; the arena is untouched.

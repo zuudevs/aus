@@ -169,6 +169,42 @@ text routing, and the bounded text cache. The test target links `aus_desktop_ui`
 but includes only the renderer-independent headers, so SDL leakage into the
 widget layer fails the build.
 
+### Desktop application layer
+
+The functional UI builds on the foundation as a desktop application layer
+(issue #7, delivered in three parts):
+
+- `src/ui/sdl_renderer.*`: the SDL3 implementation of the `Renderer` interface.
+  Filled and rounded rectangles are drawn with `SDL_RenderTexture9Grid` over the
+  atlas's rounded-rect swatches (corners keep their radius while the centre
+  stretches), text is rendered with SDL_ttf using per-`TextStyleId` font
+  resolution and left/center/right alignment, and icons come from the
+  `atlas.svg` sheet loaded once at startup through SDL3_image's `IMG_LoadSVG_IO`.
+- `ui/color.hpp`: the single canonical `Color` type plus the `constexpr`
+  `parse_hex_color` parser (`#RRGGBB`, `#RRGGBBAA`, with or without `#`;
+  validated, returning `std::optional`). `ColorConverter<Target>` /
+  `convert_into<Target>` is the conversion customization point; target layers
+  specialize it next to their own API (the SDL specializations for `SDL_Color`
+  and `SDL_FColor` live in `src/ui/sdl_color.hpp`), so `color.hpp` stays free of
+  renderer dependencies.
+- `ui/theme.*`: maps the generated light/dark `vars::kPalette` tokens to semantic
+  roles (background, surface, primary, error, …) and exposes WCAG luminance and
+  contrast-ratio helpers.
+- `ui/widgets.*`: `Label`, `Button`, and `TextField` (masked single-line input
+  with a placeholder) built on the foundation; each keeps its text in a fixed
+  internal buffer so widgets stay heap-free.
+- `ui/app_model.*`: a headless `AppModel` that drives the vault flow — the
+  create / unlock / lock screens, inline validation, routing typed text and keys
+  to the focused field, the focus-ring overlay, and inactivity auto-lock. It owns
+  no SDL, so the flow is unit-testable without a window system.
+- `src/ui/application.cpp`: the SDL host — window creation, the event loop that
+  translates SDL events into `InputEvent`s, and the per-frame pipeline
+  (auto-lock check → arrange → reset `FrameArena` → update → draw → batch →
+  render → present), plus asset and vault path resolution.
+
+The account list, add/edit/delete, backup UI, and theme contrast polish are the
+later parts of #7.
+
 ## Code generation pipeline
 
 All generated files live under the build directory (except the two generated
@@ -232,6 +268,8 @@ for the full policy.
 | Desktop accounts/TOTP | `app/desktop/tests/account_tests.cpp` | CTest `desktop.accounts` |
 | Desktop backup | `app/desktop/tests/backup_tests.cpp` | CTest `desktop.backup` |
 | Desktop UI foundation | `app/desktop/tests/ui_core_tests.cpp` | CTest `desktop.ui` |
+| Desktop UI app layer | `app/desktop/tests/ui_app_tests.cpp` | CTest `desktop.ui.app` |
+| SDL color conversion | `app/desktop/tests/sdl_color_tests.cpp` | CTest `desktop.ui.sdl_color` |
 | Tooling | `tools/*/tests/` | `python -m unittest discover -s tools -t . -p "test_*.py"` |
 | Formatting / static analysis | `format_check` and `tidy` targets | clang-format, clang-tidy |
 
