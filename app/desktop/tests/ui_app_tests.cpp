@@ -3,6 +3,7 @@
 // validation, text routing, auto-lock, and draw emission). None of these need a
 // window system; the SDL renderer is exercised by manual smoke testing.
 
+#include <aus/desktop/application/backup_service.hpp>
 #include <aus/desktop/application/file_vault_store.hpp>
 #include <aus/desktop/application/vault_service.hpp>
 #include <aus/desktop/domain/vault_data.hpp>
@@ -17,8 +18,10 @@
 #include <cstddef>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 // Several draw contexts are built with partial designated initializers, relying
@@ -279,26 +282,77 @@ void test_theme_contrast() {
     expect(ui::contrast_ratio(kWhite, kBlack) > 20.9F, "white/black ~ 21");
     expect_eq(1.0F, ui::contrast_ratio(kWhite, kWhite), "same color = 1");
 
-    // Core text-on-background pairs must meet WCAG AA (4.5:1) in both modes.
+    // Every text-on-background pair the UI actually paints must meet WCAG AA
+    // (4.5:1) in both themes, and every non-text indicator (the focus ring)
+    // must meet the 3:1 graphical-contrast minimum. The pairs below mirror the
+    // roles used by app_model.cpp and widgets.cpp.
     for (ui::ThemeMode mode : {ui::ThemeMode::Light, ui::ThemeMode::Dark}) {
-        const ui::Theme theme = ui::theme_for(mode);
-        expect(
-            ui::contrast_ratio(theme.on_background, theme.background) >= 4.5F,
-            "on-background meets AA"
+        const ui::Theme theme        = ui::theme_for(mode);
+        const bool dark              = mode == ui::ThemeMode::Dark;
+        const std::string_view label = dark ? "dark" : "light";
+
+        auto expect_text_aa = [&](ui::Color foreground,
+                                  ui::Color background,
+                                  std::string_view role) {
+            const float ratio = ui::contrast_ratio(foreground, background);
+            expect(
+                ratio >= 4.5F,
+                std::string("text AA on ") + std::string(label) + ": " +
+                    std::string(role)
+            );
+        };
+        auto expect_indicator_aa = [&](ui::Color foreground,
+                                       ui::Color background,
+                                       std::string_view role) {
+            const float ratio = ui::contrast_ratio(foreground, background);
+            expect(
+                ratio >= 3.0F,
+                std::string("indicator AA on ") + std::string(label) + ": " +
+                    std::string(role)
+            );
+        };
+
+        // Page and card text.
+        expect_text_aa(theme.on_background, theme.background, "page text");
+        expect_text_aa(theme.on_surface, theme.surface_container, "card title");
+        expect_text_aa(
+            theme.on_surface_variant,
+            theme.surface_container,
+            "card hint / feedback"
         );
-        expect(
-            ui::contrast_ratio(theme.on_primary, theme.primary) >= 4.5F,
-            "on-primary meets AA"
+        expect_text_aa(theme.error, theme.surface_container, "inline error");
+        // Row and field text.
+        expect_text_aa(theme.on_surface, theme.surface, "row issuer / code");
+        expect_text_aa(
+            theme.on_surface_variant,
+            theme.surface,
+            "row label / placeholder"
         );
-        expect(
-            ui::contrast_ratio(theme.on_surface, theme.surface_container) >=
-                4.5F,
-            "on-surface meets AA on card"
+        expect_text_aa(
+            theme.on_surface,
+            theme.surface_container_high,
+            "secondary button label"
         );
-        expect(
-            ui::contrast_ratio(theme.error, theme.surface_container) >= 4.5F,
-            "error text meets AA on card"
+        expect_text_aa(
+            theme.on_surface_variant,
+            theme.surface_container_high,
+            "disabled control label"
         );
+        // Buttons.
+        expect_text_aa(theme.on_primary, theme.primary, "primary button");
+        expect_text_aa(
+            theme.on_primary_container,
+            theme.primary_container,
+            "pressed / hovered button"
+        );
+        expect_text_aa(theme.on_error, theme.error, "danger button");
+        // Non-text focus ring (primary) against the surfaces it can overlay.
+        expect_indicator_aa(
+            theme.primary,
+            theme.surface_container,
+            "ring/card"
+        );
+        expect_indicator_aa(theme.primary, theme.surface, "ring/row");
     }
 }
 
@@ -1516,12 +1570,32 @@ void test_appmodel_keyboard_and_pointer_navigation() {
     );
     expect(model.search_field()->focused(), "search field marked focused");
 
-    // Tab order with an empty list skips disabled paging buttons.
+    // Tab order with an empty list skips disabled paging buttons. The header
+    // now carries Backup / theme / auto-lock buttons before the search row, so
+    // a forward Tab from the last row control wraps through the header.
     send_key(model, ui::KeyCode::Tab);
     expect_eq(
         ui::AppModel::kAddAccountId,
         model.router()->focused(),
         "Tab reaches Add button"
+    );
+    send_key(model, ui::KeyCode::Tab);
+    expect_eq(
+        ui::AppModel::kBackupId,
+        model.router()->focused(),
+        "Tab wraps past disabled paging buttons to Backup"
+    );
+    send_key(model, ui::KeyCode::Tab);
+    expect_eq(
+        ui::AppModel::kThemeId,
+        model.router()->focused(),
+        "Tab reaches theme button"
+    );
+    send_key(model, ui::KeyCode::Tab);
+    expect_eq(
+        ui::AppModel::kAutoLockId,
+        model.router()->focused(),
+        "Tab reaches auto-lock button"
     );
     send_key(model, ui::KeyCode::Tab);
     expect_eq(
@@ -1533,7 +1607,7 @@ void test_appmodel_keyboard_and_pointer_navigation() {
     expect_eq(
         ui::AppModel::kSearchId,
         model.router()->focused(),
-        "Tab wraps past disabled paging buttons"
+        "Tab wraps from Lock back to search"
     );
     send_key(model, ui::KeyCode::Tab, true);
     expect_eq(
@@ -1986,6 +2060,576 @@ void test_appmodel_theme_and_window_fit() {
     expect_eq(3u, model.result_count(), "all accounts after lock cycle");
 }
 
+// --- Backup export / import and auto-lock ----------------------------------
+
+// Records the file-dialog requests the model issues so a test can drive the
+// async result back through complete_file_dialog.
+struct RecordingDialogLauncher {
+    std::vector<std::pair<std::uint64_t, ui::FileDialogKind>> requests;
+
+    ui::AppModel::FileDialogLauncher as_launcher() {
+        return [this](std::uint64_t id, ui::FileDialogKind kind) {
+            requests.emplace_back(id, kind);
+        };
+    }
+};
+
+ui::FileDialogResult make_dialog_result(
+    ui::FileDialogResultKind kind,
+    std::string path  = {},
+    std::string error = {}
+) {
+    ui::FileDialogResult result;
+    result.kind  = kind;
+    result.path  = std::move(path);
+    result.error = std::move(error);
+    return result;
+}
+
+void test_appmodel_backup_export() {
+    TempDir dir;
+    app::FileVaultStore store(dir.path("vault.aus"));
+    app::VaultService vault(store);
+    ui::AppModel model(vault);
+    create_vault(model);
+    add_account_via_ui(model, "GitHub", "alice", "JBSWY3DPEHPK3PXP");
+
+    RecordingDialogLauncher launcher;
+    model.set_file_dialog_launcher(launcher.as_launcher());
+
+    model.open_backup();
+    expect(
+        model.account_view() == ui::AppModel::AccountView::Backup,
+        "backup menu opens"
+    );
+    expect(model.backup_export_button() != nullptr, "export button exists");
+    expect(model.backup_import_button() != nullptr, "import button exists");
+
+    // Requesting export launches a save dialog.
+    model.request_backup_export();
+    expect_eq(1u, launcher.requests.size(), "export requests one dialog");
+    expect(
+        !launcher.requests.empty() &&
+            launcher.requests[0].second == ui::FileDialogKind::SaveBackup,
+        "export requests a save dialog"
+    );
+    expect(model.file_dialog_pending(), "dialog is pending");
+    expect(
+        model.backup_export_button() != nullptr &&
+            !model.backup_export_button()->enabled(),
+        "export disabled while dialog pending"
+    );
+
+    // A stale result for an unknown id is ignored.
+    model.complete_file_dialog(
+        999999u,
+        make_dialog_result(ui::FileDialogResultKind::Selected, "ignored.ausb")
+    );
+    expect(model.file_dialog_pending(), "unknown id keeps dialog pending");
+
+    // Cancelling is not an error and stays on the backup menu.
+    const std::uint64_t export_id = launcher.requests.back().first;
+    model.complete_file_dialog(
+        export_id,
+        make_dialog_result(ui::FileDialogResultKind::Cancelled)
+    );
+    expect(!model.file_dialog_pending(), "cancel clears pending dialog");
+    expect(
+        model.account_view() == ui::AppModel::AccountView::Backup,
+        "cancel stays on backup menu"
+    );
+    expect(model.error_message().empty(), "cancel is not an error");
+    expect(
+        model.backup_export_button() != nullptr &&
+            model.backup_export_button()->enabled(),
+        "export re-enabled after cancel"
+    );
+
+    // A failed dialog shows an inline error.
+    model.request_backup_export();
+    expect_eq(2u, launcher.requests.size(), "second export requests dialog");
+    model.complete_file_dialog(
+        launcher.requests.back().first,
+        make_dialog_result(
+            ui::FileDialogResultKind::Failed,
+            {},
+            "Platform refused the dialog."
+        )
+    );
+    expect(
+        model.error_message().find("Platform refused") != std::string::npos,
+        "dialog failure shown inline"
+    );
+    expect(
+        model.account_view() == ui::AppModel::AccountView::Backup,
+        "dialog failure stays on backup menu"
+    );
+
+    // Selecting a file moves to the password form. Requesting a new dialog
+    // clears the previous inline error on its own.
+    const fs::path backup_path = dir.path("export.ausb");
+    model.request_backup_export();
+    model.complete_file_dialog(
+        launcher.requests.back().first,
+        make_dialog_result(
+            ui::FileDialogResultKind::Selected,
+            backup_path.string()
+        )
+    );
+    expect(
+        model.account_view() == ui::AppModel::AccountView::BackupExport,
+        "selected file opens export form"
+    );
+    expect_eq(
+        backup_path.string(),
+        model.backup_path(),
+        "selected path recorded"
+    );
+    expect_eq(
+        ui::AppModel::kBackupPasswordId,
+        model.router()->focused(),
+        "export form focuses password"
+    );
+
+    // Empty and mismatched passwords are rejected without writing a file.
+    model.submit_backup_export();
+    expect(!model.error_message().empty(), "empty backup password rejected");
+    expect(!fs::exists(backup_path), "no file written on empty password");
+    model.backup_password_field()->insert_text("backup-pw");
+    model.backup_confirm_field()->insert_text("mismatch");
+    model.submit_backup_export();
+    expect(
+        model.error_message().find("match") != std::string::npos,
+        "mismatched backup password rejected"
+    );
+    expect(!fs::exists(backup_path), "no file written on mismatch");
+
+    // Matching passwords export a readable, encrypted backup.
+    replace_text(model.backup_confirm_field(), "backup-pw");
+    model.submit_backup_export();
+    expect(
+        model.account_view() == ui::AppModel::AccountView::List,
+        "export returns to list"
+    );
+    expect(
+        model.feedback_message().find("exported") != std::string::npos,
+        "export feedback shown"
+    );
+    expect(fs::exists(backup_path), "backup file written");
+    app::BackupService backup(vault);
+    auto read_back = backup.read_file(backup_path, "backup-pw");
+    expect(read_back.has_value(), "exported backup reads back");
+    if (read_back.has_value()) {
+        expect_eq(1u, read_back->accounts.size(), "backup holds one account");
+        expect_eq(
+            std::string_view("GitHub"),
+            std::string_view(read_back->accounts[0].issuer),
+            "backup issuer preserved"
+        );
+    }
+    // Wrong backup password cannot read it.
+    expect(
+        !backup.read_file(backup_path, "wrong-pw").has_value(),
+        "wrong backup password fails"
+    );
+}
+
+void test_appmodel_backup_import() {
+    TempDir dir;
+    app::FileVaultStore store(dir.path("vault.aus"));
+    app::VaultService vault(store);
+    ui::AppModel model(vault);
+    create_vault(model, "master-pw");
+    add_account_via_ui(model, "GitHub", "alice", "JBSWY3DPEHPK3PXP");
+
+    // Export a known-good backup through the service for import testing.
+    const fs::path backup_path = dir.path("import.ausb");
+    app::BackupService backup(vault);
+    auto exported =
+        backup.export_to_file(backup_path, "backup-pw", "backup-pw");
+    expect(exported.has_value(), "setup export succeeds");
+    expect(fs::exists(backup_path), "setup backup file exists");
+
+    RecordingDialogLauncher launcher;
+    model.set_file_dialog_launcher(launcher.as_launcher());
+
+    // Drift the vault so a successful import is observable.
+    add_account_via_ui(model, "GitLab", "bob", "MFRGGZDFMZTWQ2LK");
+    expect_eq(2u, model.result_count(), "vault drifted to two accounts");
+
+    // Open the import flow and select the backup file.
+    model.open_backup();
+    model.request_backup_import();
+    expect_eq(1u, launcher.requests.size(), "import requests one dialog");
+    expect(
+        !launcher.requests.empty() &&
+            launcher.requests[0].second == ui::FileDialogKind::OpenBackup,
+        "import requests an open dialog"
+    );
+    model.complete_file_dialog(
+        launcher.requests.back().first,
+        make_dialog_result(
+            ui::FileDialogResultKind::Selected,
+            backup_path.string()
+        )
+    );
+    expect(
+        model.account_view() == ui::AppModel::AccountView::BackupImport,
+        "selected file opens import form"
+    );
+
+    // A wrong password is rejected and leaves the vault unchanged.
+    model.backup_password_field()->insert_text("wrong-pw");
+    model.submit_backup_import();
+    expect(
+        model.account_view() == ui::AppModel::AccountView::BackupImport,
+        "wrong password stays on import form"
+    );
+    expect(!model.error_message().empty(), "wrong password shows error");
+    expect_eq(2u, model.result_count(), "wrong password leaves vault intact");
+    expect_eq(
+        std::string_view("wrong-pw"),
+        model.backup_password_field()->text(),
+        "wrong password draft preserved"
+    );
+
+    // A corrupt file is rejected and leaves the vault unchanged.
+    const fs::path corrupt_path = dir.path("corrupt.ausb");
+    {
+        std::ofstream out(corrupt_path, std::ios::binary);
+        out << "not a real backup";
+    }
+    model.open_backup();
+    model.request_backup_import();
+    model.complete_file_dialog(
+        launcher.requests.back().first,
+        make_dialog_result(
+            ui::FileDialogResultKind::Selected,
+            corrupt_path.string()
+        )
+    );
+    model.backup_password_field()->insert_text("backup-pw");
+    model.submit_backup_import();
+    expect(
+        model.account_view() == ui::AppModel::AccountView::BackupImport,
+        "corrupt file stays on import form"
+    );
+    expect(!model.error_message().empty(), "corrupt file shows error");
+    expect_eq(2u, model.result_count(), "corrupt file leaves vault intact");
+
+    // Correct password reaches the replacement confirmation, and cancelling
+    // leaves the vault unchanged.
+    model.open_backup();
+    model.request_backup_import();
+    model.complete_file_dialog(
+        launcher.requests.back().first,
+        make_dialog_result(
+            ui::FileDialogResultKind::Selected,
+            backup_path.string()
+        )
+    );
+    model.backup_password_field()->insert_text("backup-pw");
+    model.submit_backup_import();
+    expect(
+        model.account_view() == ui::AppModel::AccountView::BackupImportConfirm,
+        "correct password reaches confirmation"
+    );
+    expect_eq(
+        ui::AppModel::kImportCancelId,
+        model.router()->focused(),
+        "confirmation focuses cancel by default"
+    );
+    model.cancel_form();
+    expect(
+        model.account_view() == ui::AppModel::AccountView::Backup,
+        "cancel confirmation returns to backup menu"
+    );
+    expect_eq(2u, model.result_count(), "cancel confirmation keeps vault");
+
+    // Confirming replaces the vault with the backup contents.
+    model.request_backup_import();
+    model.complete_file_dialog(
+        launcher.requests.back().first,
+        make_dialog_result(
+            ui::FileDialogResultKind::Selected,
+            backup_path.string()
+        )
+    );
+    model.backup_password_field()->insert_text("backup-pw");
+    model.submit_backup_import();
+    expect(
+        model.account_view() == ui::AppModel::AccountView::BackupImportConfirm,
+        "second import reaches confirmation"
+    );
+    model.confirm_backup_import();
+    expect(
+        model.account_view() == ui::AppModel::AccountView::List,
+        "confirmed import returns to list"
+    );
+    expect(
+        model.feedback_message().find("imported") != std::string::npos,
+        "import feedback shown"
+    );
+    expect_eq(
+        1u,
+        model.result_count(),
+        "import replaced vault with one account"
+    );
+    const domain::VaultData *imported = model.vault().data();
+    expect(
+        imported != nullptr && imported->accounts.size() == 1u,
+        "imported vault holds one account"
+    );
+    if (imported != nullptr && imported->accounts.size() == 1u) {
+        expect_eq(
+            std::string_view("GitHub"),
+            std::string_view(imported->accounts[0].issuer),
+            "imported account is the backed-up GitHub"
+        );
+    }
+}
+
+void test_appmodel_backup_dialog_stale_result() {
+    TempDir dir;
+    app::FileVaultStore store(dir.path("vault.aus"));
+    app::VaultService vault(store);
+    ui::AppModel model(vault);
+    create_vault(model);
+
+    RecordingDialogLauncher launcher;
+    model.set_file_dialog_launcher(launcher.as_launcher());
+
+    model.open_backup();
+    model.request_backup_export();
+    expect_eq(1u, launcher.requests.size(), "dialog requested");
+    const std::uint64_t request_id = launcher.requests.back().first;
+
+    // Leaving the backup flow before the dialog answers must invalidate the
+    // pending request so a late result cannot reopen the export form.
+    model.cancel_form();
+    expect(
+        model.account_view() == ui::AppModel::AccountView::List,
+        "cancel returns to list"
+    );
+    model.complete_file_dialog(
+        request_id,
+        make_dialog_result(
+            ui::FileDialogResultKind::Selected,
+            dir.path("late.ausb").string()
+        )
+    );
+    expect(
+        model.account_view() == ui::AppModel::AccountView::List,
+        "stale dialog result ignored after leaving flow"
+    );
+    expect(model.backup_path().empty(), "stale result does not record a path");
+}
+
+void test_appmodel_auto_lock_settings() {
+    TempDir dir;
+    app::FileVaultStore store(dir.path("vault.aus"));
+    TestClock vault_clock;
+    vault_clock.time = std::chrono::steady_clock::now();
+    app::VaultService vault(store, [&vault_clock] { return vault_clock.time; });
+    ui::AppModel model(vault);
+    create_vault(model);
+
+    model.open_auto_lock_settings();
+    expect(
+        model.account_view() == ui::AppModel::AccountView::AutoLockSettings,
+        "auto-lock settings open"
+    );
+    expect(model.auto_lock_back_button() != nullptr, "back button exists");
+
+    const domain::VaultData *data = vault.data();
+    expect(data != nullptr, "vault data available");
+    if (data == nullptr) {
+        return;
+    }
+    expect_eq(
+        domain::kDefaultAutoLockSeconds,
+        data->settings.auto_lock_seconds,
+        "default auto-lock is 300s"
+    );
+
+    // Applying a preset commits the new value.
+    model.apply_auto_lock_preset(60);
+    expect_eq(60u, vault.data()->settings.auto_lock_seconds, "60s committed");
+    model.apply_auto_lock_preset(0);
+    expect_eq(0u, vault.data()->settings.auto_lock_seconds, "Never committed");
+
+    // The committed setting drives auto-lock behaviour.
+    model.apply_auto_lock_preset(60);
+    expect_eq(
+        60u,
+        vault.data()->settings.auto_lock_seconds,
+        "60s re-committed"
+    );
+    vault_clock.time += std::chrono::seconds(59);
+    expect(!model.check_auto_lock(), "no lock before 60s idle");
+    vault_clock.time += std::chrono::seconds(2);
+    expect(model.check_auto_lock(), "locks after 60s idle");
+    expect(
+        vault.state() == app::VaultState::Locked,
+        "vault locked by auto-lock"
+    );
+
+    // The setting persists across lock/unlock.
+    model.password_field()->insert_text("pw");
+    model.submit_primary();
+    expect(
+        vault.state() == app::VaultState::Unlocked,
+        "unlock after auto-lock settings test"
+    );
+    expect_eq(
+        60u,
+        vault.data()->settings.auto_lock_seconds,
+        "auto-lock setting persisted"
+    );
+}
+
+void test_appmodel_theme_toggle() {
+    TempDir dir;
+    app::FileVaultStore store(dir.path("vault.aus"));
+    app::VaultService vault(store);
+    ui::AppModel model(vault, ui::ThemeMode::Light);
+    create_vault(model);
+    add_account_via_ui(model, "GitHub", "alice", "JBSWY3DPEHPK3PXP");
+    add_account_via_ui(model, "GitLab", "bob", "MFRGGZDFMZTWQ2LK");
+
+    model.router()->focus(ui::AppModel::kSearchId);
+    send_text(model, "Git");
+    expect_eq(2u, model.result_count(), "search before toggle");
+    expect(model.theme_button() != nullptr, "theme button exists");
+    expect_eq(
+        std::string_view("Dark"),
+        model.theme_button()->label(),
+        "light theme offers Dark"
+    );
+
+    model.toggle_theme();
+    expect(
+        model.theme_mode() == ui::ThemeMode::Dark,
+        "toggle switches to dark"
+    );
+    expect_eq(
+        ui::theme_for(ui::ThemeMode::Dark).background,
+        model.theme().background,
+        "dark theme applied"
+    );
+    expect_eq(
+        std::string_view("Light"),
+        model.theme_button()->label(),
+        "dark theme offers Light"
+    );
+    expect_eq(
+        std::string_view("Git"),
+        model.search_query(),
+        "search query survives toggle"
+    );
+    expect_eq(2u, model.result_count(), "results survive toggle");
+    expect_eq(2u, model.visible_row_count(), "rows survive toggle");
+
+    model.toggle_theme();
+    expect(
+        model.theme_mode() == ui::ThemeMode::Light,
+        "toggle switches back to light"
+    );
+    expect_eq(
+        std::string_view("Dark"),
+        model.theme_button()->label(),
+        "light theme offers Dark again"
+    );
+}
+
+void test_appmodel_backup_and_settings_window_fit() {
+    TempDir dir;
+    app::FileVaultStore store(dir.path("vault.aus"));
+    app::VaultService vault(store);
+    ui::AppModel model(vault);
+    create_vault(model, "distinctive-vault-secret");
+    add_account_via_ui(model, "GitHub", "alice", "JBSWY3DPEHPK3PXP");
+
+    struct ScreenCheck {
+        ui::AppModel::AccountView view;
+        const char *name;
+    };
+    const ScreenCheck screens[] = {
+        {ui::AppModel::AccountView::Backup, "backup menu"},
+        {ui::AppModel::AccountView::AutoLockSettings, "auto-lock settings"},
+    };
+    for (const ScreenCheck &screen : screens) {
+        switch (screen.view) {
+        case ui::AppModel::AccountView::Backup: model.open_backup(); break;
+        case ui::AppModel::AccountView::AutoLockSettings:
+            model.open_auto_lock_settings();
+            break;
+        default: break;
+        }
+        model.arrange(640.0F, 480.0F);
+        expect(model.root() != nullptr, "screen root exists");
+        if (model.root() != nullptr) {
+            const ui::Rect card = model.root()->bounds();
+            expect(card.y >= 0.0F, "card not above min window");
+            expect(card.bottom() <= 480.0F, "card fits min height");
+            expect(
+                card.x >= 0.0F && card.right() <= 640.0F,
+                "card fits min width"
+            );
+        }
+        std::size_t command_count = 0;
+        bool full                 = false;
+        draw_model_texts(model, 640.0F, 480.0F, &command_count, &full);
+        expect(
+            command_count < ui::AppModel::kDrawCommandCount,
+            "draw budget ok"
+        );
+        expect(!full, "draw list has headroom");
+        model.arrange(1280.0F, 1024.0F);
+        if (model.root() != nullptr) {
+            const ui::Rect card = model.root()->bounds();
+            expect(card.bottom() <= 1024.0F, "card fits large height");
+        }
+        model.cancel_form();
+    }
+
+    // The export form fits once a file is selected.
+    RecordingDialogLauncher launcher;
+    model.set_file_dialog_launcher(launcher.as_launcher());
+    model.open_backup();
+    model.request_backup_export();
+    model.complete_file_dialog(
+        launcher.requests.back().first,
+        make_dialog_result(
+            ui::FileDialogResultKind::Selected,
+            dir.path("fit.ausb").string()
+        )
+    );
+    model.arrange(640.0F, 480.0F);
+    expect(model.root() != nullptr, "export form root exists");
+    if (model.root() != nullptr) {
+        const ui::Rect card = model.root()->bounds();
+        expect(card.y >= 0.0F, "export card not above min window");
+        expect(card.bottom() <= 480.0F, "export card fits min height");
+    }
+    // Type a backup password, then confirm neither it nor the vault password
+    // ever reaches the draw list (the field masks its value).
+    model.backup_password_field()->insert_text("backup-secret");
+    const std::string texts = draw_model_texts(model, 640.0F, 480.0F);
+    expect(
+        texts.find("backup-secret") == std::string::npos,
+        "backup password masked in draw text"
+    );
+    expect(
+        texts.find("distinctive-vault-secret") == std::string::npos,
+        "vault password never drawn"
+    );
+    expect(
+        texts.find("JBSWY3DPEHPK3PXP") == std::string::npos,
+        "TOTP secret never drawn"
+    );
+}
+
 } // namespace
 
 int main() {
@@ -2006,6 +2650,12 @@ int main() {
         test_appmodel_keyboard_and_pointer_navigation();
         test_appmodel_feedback_and_auto_lock();
         test_appmodel_theme_and_window_fit();
+        test_appmodel_backup_export();
+        test_appmodel_backup_import();
+        test_appmodel_backup_dialog_stale_result();
+        test_appmodel_auto_lock_settings();
+        test_appmodel_theme_toggle();
+        test_appmodel_backup_and_settings_window_fit();
     } catch (const std::exception &error) {
         std::fprintf(stderr, "EXCEPTION: %s\n", error.what());
         return 1;

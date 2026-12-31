@@ -1,13 +1,16 @@
 #include <aus/desktop/ui/app_model.hpp>
 
 #include <aus/desktop/application/vault_error.hpp>
+#include <aus/desktop/domain/vault_data.hpp>
 
 #include <vars/typography.hpp>
 
 #include <algorithm>
 #include <cstdint>
+#include <filesystem>
 #include <limits>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -86,6 +89,66 @@ const char *algorithm_label(domain::TotpAlgorithm algorithm) noexcept {
     return "SHA-1";
 }
 
+/// The auto-lock preset table in display order; the model maps these to the
+/// fixed widget ids and the settings screen renders one button per entry.
+struct AutoLockPreset {
+    WidgetId id;
+    std::uint32_t seconds;
+    const char *label;
+};
+
+constexpr AutoLockPreset kAutoLockPresets[] = {
+    {AppModel::kAutoLock1MinId, 60, "1 min"},
+    {AppModel::kAutoLock5MinId, 300, "5 min"},
+    {AppModel::kAutoLock15MinId, 900, "15 min"},
+    {AppModel::kAutoLock30MinId, 1800, "30 min"},
+    {AppModel::kAutoLockNeverId, 0, "Never"},
+};
+
+/// Human label for the current auto-lock setting, e.g. "Auto-lock: 5 min" or
+/// "Auto-lock: Never" for the disabled state.
+std::string format_auto_lock_label(std::uint32_t seconds) {
+    if (seconds == 0) {
+        return "Auto-lock: Never";
+    }
+    if (seconds % 60U == 0U && seconds >= 60U) {
+        const std::uint32_t minutes = seconds / 60U;
+        return "Auto-lock: " + std::to_string(minutes) + " min";
+    }
+    return "Auto-lock: " + std::to_string(seconds) + " s";
+}
+
+/// Trailing path component for the backup file label.
+std::string file_name_of(const std::filesystem::path &path) {
+    std::string text = path.filename().string();
+    if (text.empty()) {
+        return "backup file";
+    }
+    return text;
+}
+
+/// Shortened filename for inline labels; truncates with an ellipsis when the
+/// name is long so the single-line label stays inside the card.
+std::string short_file_name(const std::filesystem::path &path) {
+    std::string name                    = file_name_of(path);
+    constexpr std::size_t kMaxNameChars = 32;
+    if (name.size() <= kMaxNameChars) {
+        return name;
+    }
+    // UTF-8 for U+2026 (horizontal ellipsis), the truncation marker.
+    constexpr std::string_view kEllipsis = "\xE2\x80\xA6";
+    const std::size_t cut                = kMaxNameChars - kEllipsis.size();
+    // Do not split a UTF-8 code point at the cut.
+    std::size_t adjusted                 = cut;
+    while (adjusted > 0 &&
+           (static_cast<unsigned char>(name[adjusted]) & 0xC0U) == 0x80U) {
+        --adjusted;
+    }
+    std::string result = name.substr(0, adjusted);
+    result.append(kEllipsis);
+    return result;
+}
+
 domain::TotpAlgorithm next_algorithm(domain::TotpAlgorithm algorithm) noexcept {
     switch (algorithm) {
     case domain::TotpAlgorithm::Sha1:   return domain::TotpAlgorithm::Sha256;
@@ -140,6 +203,7 @@ AppModel::AppModel(
 )
     : vault_(vault)
     , accounts_(vault)
+    , backup_(vault)
     , theme_(theme_for(mode))
     , mode_(mode)
     , wall_clock_(std::move(wall_clock))
@@ -158,15 +222,77 @@ void AppModel::set_theme_mode(ThemeMode mode) {
     rebuild_screen();
 }
 
+void AppModel::toggle_theme() {
+    set_theme_mode(
+        mode_ == ThemeMode::Light ? ThemeMode::Dark : ThemeMode::Light
+    );
+}
+
+void AppModel::set_file_dialog_launcher(FileDialogLauncher launcher) {
+    file_dialog_launcher_ = std::move(launcher);
+}
+
+void AppModel::clear_pending_dialog() noexcept {
+    pending_dialog_id_ = 0;
+}
+
+void AppModel::complete_file_dialog(
+    std::uint64_t request_id,
+    const FileDialogResult &result
+) {
+    // Only the most recent request for the active flow is honoured; results
+    // for an id the model never issued, or one already consumed, are ignored.
+    if (request_id == 0 || request_id != pending_dialog_id_) {
+        return;
+    }
+    pending_dialog_id_ = 0;
+
+    if (!vault_.unlocked()) {
+        rebuild_screen();
+        return;
+    }
+
+    if (result.kind == FileDialogResultKind::Failed) {
+        set_error(result.error.empty() ? "File dialog failed." : result.error);
+        refresh_backup_controls();
+        return;
+    }
+    if (result.kind == FileDialogResultKind::Cancelled) {
+        // Cancelling a file dialog is not an error; stay on the current screen.
+        refresh_backup_controls();
+        return;
+    }
+
+    // Selected.
+    if (result.path.empty()) {
+        set_error("The file dialog returned an empty path.");
+        refresh_backup_controls();
+        return;
+    }
+
+    backup_path_ = result.path;
+    backup_password_.clear();
+    view_ = pending_dialog_kind_ == FileDialogKind::SaveBackup
+                ? AccountView::BackupExport
+                : AccountView::BackupImport;
+    clear_error();
+    rebuild_screen();
+}
+
 float AppModel::card_max_width() const noexcept {
     if (!vault_.unlocked()) {
         return kCardWidth;
     }
     switch (view_) {
-    case AccountView::List:          return kListCardWidth;
+    case AccountView::List:                return kListCardWidth;
     case AccountView::AddAccount:
-    case AccountView::EditAccount:   return kFormCardWidth;
-    case AccountView::DeleteConfirm: return kDeleteCardWidth;
+    case AccountView::EditAccount:
+    case AccountView::Backup:
+    case AccountView::BackupExport:
+    case AccountView::BackupImport:
+    case AccountView::BackupImportConfirm:
+    case AccountView::AutoLockSettings:    return kFormCardWidth;
+    case AccountView::DeleteConfirm:       return kDeleteCardWidth;
     }
     return kListCardWidth;
 }
@@ -343,6 +469,12 @@ void AppModel::process_action(const UiAction &action) {
                     view_ == AccountView::EditAccount
                 ) {
                     submit_account_form();
+                } else if (view_ == AccountView::BackupExport) {
+                    submit_backup_export();
+                } else if (view_ == AccountView::BackupImport) {
+                    submit_backup_import();
+                } else if (view_ == AccountView::BackupImportConfirm) {
+                    confirm_backup_import();
                 }
             }
         }
@@ -366,8 +498,26 @@ bool AppModel::is_button_id(WidgetId id) const noexcept {
     case kSaveId:
     case kFormCancelId:
     case kDeleteConfirmId:
-    case kDeleteCancelId:  return true;
-    default:               break;
+    case kDeleteCancelId:
+    case kBackupId:
+    case kThemeId:
+    case kAutoLockId:
+    case kBackupExportId:
+    case kBackupImportId:
+    case kBackupBackId:
+    case kBackupExportSubmitId:
+    case kBackupExportCancelId:
+    case kBackupImportSubmitId:
+    case kBackupImportCancelId:
+    case kImportConfirmId:
+    case kImportCancelId:
+    case kAutoLockBackId:
+    case kAutoLock1MinId:
+    case kAutoLock5MinId:
+    case kAutoLock15MinId:
+    case kAutoLock30MinId:
+    case kAutoLockNeverId:      return true;
+    default:                    break;
     }
     if (id >= kRowActionBase &&
         id < kRowActionBase +
@@ -380,18 +530,36 @@ bool AppModel::is_button_id(WidgetId id) const noexcept {
 
 void AppModel::activate_widget(WidgetId id) {
     switch (id) {
-    case kPrimaryId:       submit_primary(); break;
-    case kLockId:          lock_vault(); break;
-    case kAddAccountId:    open_add_account(); break;
-    case kPrevPageId:      change_page(-1); break;
-    case kNextPageId:      change_page(1); break;
-    case kRevealSecretId:  toggle_secret_reveal(); break;
-    case kAlgorithmId:     cycle_algorithm(); break;
-    case kSaveId:          submit_account_form(); break;
-    case kFormCancelId:    cancel_form(); break;
-    case kDeleteConfirmId: confirm_delete(); break;
-    case kDeleteCancelId:  cancel_form(); break;
-    default:               handle_row_action(id); break;
+    case kPrimaryId:            submit_primary(); break;
+    case kLockId:               lock_vault(); break;
+    case kAddAccountId:         open_add_account(); break;
+    case kPrevPageId:           change_page(-1); break;
+    case kNextPageId:           change_page(1); break;
+    case kRevealSecretId:       toggle_secret_reveal(); break;
+    case kAlgorithmId:          cycle_algorithm(); break;
+    case kSaveId:               submit_account_form(); break;
+    case kFormCancelId:         cancel_form(); break;
+    case kDeleteConfirmId:      confirm_delete(); break;
+    case kDeleteCancelId:       cancel_form(); break;
+    case kBackupId:             open_backup(); break;
+    case kThemeId:              toggle_theme(); break;
+    case kAutoLockId:           open_auto_lock_settings(); break;
+    case kBackupExportId:       request_backup_export(); break;
+    case kBackupImportId:       request_backup_import(); break;
+    case kBackupBackId:         cancel_form(); break;
+    case kBackupExportSubmitId: submit_backup_export(); break;
+    case kBackupExportCancelId: cancel_form(); break;
+    case kBackupImportSubmitId: submit_backup_import(); break;
+    case kBackupImportCancelId: cancel_form(); break;
+    case kImportConfirmId:      confirm_backup_import(); break;
+    case kImportCancelId:
+    case kAutoLockBackId:       cancel_form(); break;
+    case kAutoLock1MinId:       apply_auto_lock_preset(60); break;
+    case kAutoLock5MinId:       apply_auto_lock_preset(300); break;
+    case kAutoLock15MinId:      apply_auto_lock_preset(900); break;
+    case kAutoLock30MinId:      apply_auto_lock_preset(1800); break;
+    case kAutoLockNeverId:      apply_auto_lock_preset(0); break;
+    default:                    handle_row_action(id); break;
     }
 }
 
@@ -422,15 +590,17 @@ void AppModel::handle_row_action(WidgetId id) {
 
 TextField *AppModel::focused_text_field(WidgetId id) const {
     switch (id) {
-    case kPasswordId: return password_field_;
-    case kConfirmId:  return confirm_field_;
-    case kSearchId:   return search_field_;
-    case kIssuerId:   return issuer_field_;
-    case kLabelId:    return label_field_;
-    case kSecretId:   return secret_field_;
-    case kDigitsId:   return digits_field_;
-    case kPeriodId:   return period_field_;
-    default:          return nullptr;
+    case kPasswordId:       return password_field_;
+    case kConfirmId:        return confirm_field_;
+    case kSearchId:         return search_field_;
+    case kIssuerId:         return issuer_field_;
+    case kLabelId:          return label_field_;
+    case kSecretId:         return secret_field_;
+    case kDigitsId:         return digits_field_;
+    case kPeriodId:         return period_field_;
+    case kBackupPasswordId: return backup_password_field_;
+    case kBackupConfirmId:  return backup_confirm_field_;
+    default:                return nullptr;
     }
 }
 
@@ -450,6 +620,8 @@ void AppModel::sync_focus_state() {
     apply(secret_field_);
     apply(digits_field_);
     apply(period_field_);
+    apply(backup_password_field_);
+    apply(backup_confirm_field_);
 }
 
 // --- Vault actions --------------------------------------------------------
@@ -565,7 +737,24 @@ void AppModel::cancel_form() {
     if (!vault_.unlocked() || view_ == AccountView::List) {
         return;
     }
-    view_ = AccountView::List;
+    // The backup sub-screens return to the backup menu; the backup menu and
+    // every other screen return to the account list. Leaving any backup
+    // screen (including cancelling a pending file dialog) drops the backup
+    // draft so a stale dialog result can never be applied later.
+    const bool from_backup_sub_screen =
+        view_ == AccountView::BackupExport ||
+        view_ == AccountView::BackupImport ||
+        view_ == AccountView::BackupImportConfirm;
+    const bool from_backup_menu = view_ == AccountView::Backup;
+    if (from_backup_sub_screen) {
+        view_ = AccountView::Backup;
+        reset_backup_state();
+    } else {
+        view_ = AccountView::List;
+        if (from_backup_menu) {
+            reset_backup_state();
+        }
+    }
     editing_account_id_.clear();
     pending_delete_id_.clear();
     secret_revealed_ = false;
@@ -734,6 +923,217 @@ void AppModel::change_page(int delta) {
     refresh_account_rows();
 }
 
+// --- Backup flow ------------------------------------------------------------
+
+void AppModel::reset_backup_state() noexcept {
+    backup_path_.clear();
+    backup_password_.clear();
+    pending_dialog_id_ = 0;
+}
+
+void AppModel::open_backup() {
+    if (!vault_.unlocked()) {
+        return;
+    }
+    view_ = AccountView::Backup;
+    reset_backup_state();
+    clear_error();
+    clear_feedback();
+    rebuild_screen();
+}
+
+void AppModel::start_backup_dialog(FileDialogKind kind) {
+    if (!vault_.unlocked() || view_ != AccountView::Backup) {
+        return;
+    }
+    // The host tracks a single in-flight dialog id, so never launch a second
+    // dialog while one is pending. The menu buttons are disabled while pending,
+    // so this guard only matters for programmatic callers.
+    if (pending_dialog_id_ != 0) {
+        return;
+    }
+    if (!file_dialog_launcher_) {
+        // No host dialog adapter is installed (tests, headless); report an
+        // inline error rather than silently doing nothing.
+        set_error("File dialogs are not available on this platform.");
+        return;
+    }
+    clear_error();
+    const std::uint64_t request_id = next_file_dialog_id_++;
+    pending_dialog_id_             = request_id;
+    pending_dialog_kind_           = kind;
+    file_dialog_launcher_(request_id, kind);
+    refresh_backup_controls();
+}
+
+void AppModel::request_backup_export() {
+    start_backup_dialog(FileDialogKind::SaveBackup);
+}
+
+void AppModel::request_backup_import() {
+    start_backup_dialog(FileDialogKind::OpenBackup);
+}
+
+void AppModel::refresh_backup_controls() {
+    const bool busy = pending_dialog_id_ != 0;
+    if (backup_export_button_ != nullptr) {
+        backup_export_button_->set_enabled(!busy);
+    }
+    if (backup_import_button_ != nullptr) {
+        backup_import_button_->set_enabled(!busy);
+    }
+    if (backup_back_button_ != nullptr) {
+        backup_back_button_->set_enabled(!busy);
+    }
+    if (backup_status_label_ != nullptr) {
+        backup_status_label_->set_text(
+            busy ? "Waiting for the file dialog…" : ""
+        );
+    }
+}
+
+void AppModel::submit_backup_export() {
+    if (!vault_.unlocked() || view_ != AccountView::BackupExport) {
+        return;
+    }
+    if (backup_path_.empty()) {
+        set_error("Choose a backup file first.");
+        return;
+    }
+    const std::string_view password = backup_password_field_ != nullptr
+                                          ? backup_password_field_->text()
+                                          : std::string_view{};
+    const std::string_view confirm  = backup_confirm_field_ != nullptr
+                                          ? backup_confirm_field_->text()
+                                          : std::string_view{};
+    auto result                     = backup_.export_to_file(
+        std::filesystem::path(backup_path_),
+        password,
+        confirm
+    );
+    if (!result) {
+        set_error(ui_error_message(result.error()));
+        return;
+    }
+    // Success: clear the draft and return to the account list with feedback.
+    const std::string feedback = "Backup exported.";
+    reset_backup_state();
+    view_ = AccountView::List;
+    clear_error();
+    rebuild_screen();
+    set_feedback(feedback, false);
+}
+
+void AppModel::submit_backup_import() {
+    if (!vault_.unlocked() || view_ != AccountView::BackupImport) {
+        return;
+    }
+    if (backup_path_.empty()) {
+        set_error("Choose a backup file first.");
+        return;
+    }
+    const std::string_view password = backup_password_field_ != nullptr
+                                          ? backup_password_field_->text()
+                                          : std::string_view{};
+    // Decrypt and validate before asking for replacement confirmation, so a
+    // wrong password or corrupt file never reaches the destructive step.
+    auto read =
+        backup_.read_file(std::filesystem::path(backup_path_), password);
+    if (!read) {
+        set_error(ui_error_message(read.error()));
+        return;
+    }
+    backup_password_.assign(
+        std::span<const std::uint8_t>(
+            reinterpret_cast<const std::uint8_t *>(password.data()),
+            password.size()
+        )
+    );
+    view_ = AccountView::BackupImportConfirm;
+    clear_error();
+    rebuild_screen();
+}
+
+void AppModel::confirm_backup_import() {
+    if (!vault_.unlocked() || view_ != AccountView::BackupImportConfirm) {
+        return;
+    }
+    if (backup_path_.empty() || backup_password_.empty()) {
+        set_error("The import session expired; start over.");
+        view_ = AccountView::Backup;
+        reset_backup_state();
+        rebuild_screen();
+        return;
+    }
+    const std::span<const std::uint8_t> password = backup_password_.bytes();
+    const std::string_view password_view(
+        reinterpret_cast<const char *>(password.data()),
+        password.size()
+    );
+    auto result = backup_.import_from_file(
+        std::filesystem::path(backup_path_),
+        password_view
+    );
+    if (!result) {
+        set_error(ui_error_message(result.error()));
+        return;
+    }
+    // Success: adopt the imported data, clear the draft, and refresh the list.
+    const std::string feedback = "Backup imported.";
+    reset_backup_state();
+    clear_session_state();
+    clear_error();
+    rebuild_screen();
+    set_feedback(feedback, false);
+}
+
+// --- Auto-lock settings -----------------------------------------------------
+
+void AppModel::open_auto_lock_settings() {
+    if (!vault_.unlocked()) {
+        return;
+    }
+    view_ = AccountView::AutoLockSettings;
+    clear_error();
+    clear_feedback();
+    rebuild_screen();
+}
+
+void AppModel::apply_auto_lock_preset(std::uint32_t seconds) {
+    if (!vault_.unlocked() || view_ != AccountView::AutoLockSettings) {
+        return;
+    }
+    const domain::VaultData *data = vault_.data();
+    if (data == nullptr) {
+        return;
+    }
+    domain::VaultData next          = domain::clone_vault_data(*data);
+    next.settings.auto_lock_seconds = seconds;
+    auto result                     = vault_.commit(std::move(next));
+    if (!result) {
+        set_error(ui_error_message(result.error()));
+        return;
+    }
+    clear_error();
+    refresh_auto_lock_controls();
+}
+
+void AppModel::refresh_auto_lock_controls() {
+    const domain::VaultData *data = vault_.data();
+    const std::uint32_t current   = data != nullptr
+                                        ? data->settings.auto_lock_seconds
+                                        : domain::kDefaultAutoLockSeconds;
+    if (auto_lock_current_label_ != nullptr) {
+        auto_lock_current_label_->set_text(format_auto_lock_label(current));
+    }
+    for (std::size_t index = 0; index < 5; ++index) {
+        Button *button = auto_lock_preset_buttons_[index];
+        if (button != nullptr) {
+            button->set_enabled(true);
+        }
+    }
+}
+
 // --- Screen construction --------------------------------------------------
 
 void AppModel::reset_screen_state() noexcept {
@@ -756,17 +1156,37 @@ void AppModel::reset_screen_state() noexcept {
     for (AccountRow *&row : rows_) {
         row = nullptr;
     }
-    issuer_field_          = nullptr;
-    label_field_           = nullptr;
-    secret_field_          = nullptr;
-    digits_field_          = nullptr;
-    period_field_          = nullptr;
-    reveal_secret_button_  = nullptr;
-    algorithm_button_      = nullptr;
-    save_button_           = nullptr;
-    form_cancel_button_    = nullptr;
-    delete_confirm_button_ = nullptr;
-    delete_cancel_button_  = nullptr;
+    issuer_field_                = nullptr;
+    label_field_                 = nullptr;
+    secret_field_                = nullptr;
+    digits_field_                = nullptr;
+    period_field_                = nullptr;
+    reveal_secret_button_        = nullptr;
+    algorithm_button_            = nullptr;
+    save_button_                 = nullptr;
+    form_cancel_button_          = nullptr;
+    delete_confirm_button_       = nullptr;
+    delete_cancel_button_        = nullptr;
+    backup_button_               = nullptr;
+    theme_button_                = nullptr;
+    auto_lock_button_            = nullptr;
+    backup_export_button_        = nullptr;
+    backup_import_button_        = nullptr;
+    backup_back_button_          = nullptr;
+    backup_password_field_       = nullptr;
+    backup_confirm_field_        = nullptr;
+    backup_export_submit_button_ = nullptr;
+    backup_export_cancel_button_ = nullptr;
+    backup_import_submit_button_ = nullptr;
+    backup_import_cancel_button_ = nullptr;
+    import_confirm_button_       = nullptr;
+    import_cancel_button_        = nullptr;
+    backup_status_label_         = nullptr;
+    auto_lock_back_button_       = nullptr;
+    auto_lock_current_label_     = nullptr;
+    for (Button *&preset : auto_lock_preset_buttons_) {
+        preset = nullptr;
+    }
     error_message_.clear();
 }
 
@@ -782,6 +1202,7 @@ void AppModel::clear_session_state() {
     feedback_message_.clear();
     feedback_is_error_ = false;
     runtimes_.clear();
+    reset_backup_state();
 }
 
 void AppModel::rebuild_screen() {
@@ -813,6 +1234,13 @@ void AppModel::rebuild_screen() {
         case AccountView::AddAccount:  build_account_form_screen(false); break;
         case AccountView::EditAccount: build_account_form_screen(true); break;
         case AccountView::DeleteConfirm: build_delete_screen(); break;
+        case AccountView::Backup:        build_backup_screen(); break;
+        case AccountView::BackupExport:  build_backup_export_screen(); break;
+        case AccountView::BackupImport:  build_backup_import_screen(); break;
+        case AccountView::BackupImportConfirm:
+            build_import_confirm_screen();
+            break;
+        case AccountView::AutoLockSettings: build_auto_lock_screen(); break;
         }
         break;
     }
@@ -836,6 +1264,27 @@ void AppModel::rebuild_screen() {
         case AccountView::DeleteConfirm:
             if (delete_cancel_button_ != nullptr) {
                 router_->focus(kDeleteCancelId);
+            }
+            break;
+        case AccountView::Backup:
+            if (backup_export_button_ != nullptr) {
+                router_->focus(kBackupExportId);
+            }
+            break;
+        case AccountView::BackupExport:
+        case AccountView::BackupImport:
+            if (backup_password_field_ != nullptr) {
+                router_->focus(kBackupPasswordId);
+            }
+            break;
+        case AccountView::BackupImportConfirm:
+            if (import_cancel_button_ != nullptr) {
+                router_->focus(kImportCancelId);
+            }
+            break;
+        case AccountView::AutoLockSettings:
+            if (auto_lock_back_button_ != nullptr) {
+                router_->focus(kAutoLockBackId);
             }
             break;
         }
@@ -927,7 +1376,7 @@ void AppModel::build_account_list_screen() {
 
     HorizontalContainer *header = screen_.make<HorizontalContainer>();
     if (header != nullptr) {
-        header->set_gap(12.0F);
+        header->set_gap(10.0F);
         root_->add_child(header);
         title_label_ = add_horizontal_label(
             header,
@@ -938,11 +1387,36 @@ void AppModel::build_account_list_screen() {
             TextAlign::Left,
             true
         );
+        backup_button_ = add_horizontal_button(
+            header,
+            kBackupId,
+            "Backup",
+            72.0F,
+            kListTitleHeight,
+            ButtonKind::Secondary
+        );
+        // The theme button labels the mode it will switch TO.
+        theme_button_ = add_horizontal_button(
+            header,
+            kThemeId,
+            mode_ == ThemeMode::Light ? "Dark" : "Light",
+            56.0F,
+            kListTitleHeight,
+            ButtonKind::Secondary
+        );
+        auto_lock_button_ = add_horizontal_button(
+            header,
+            kAutoLockId,
+            "Auto-lock",
+            84.0F,
+            kListTitleHeight,
+            ButtonKind::Secondary
+        );
         lock_button_ = add_horizontal_button(
             header,
             kLockId,
             "Lock",
-            80.0F,
+            64.0F,
             kListTitleHeight,
             ButtonKind::Secondary
         );
@@ -1238,6 +1712,320 @@ void AppModel::build_delete_screen() {
             ButtonKind::Danger
         );
     }
+}
+
+void AppModel::build_backup_screen() {
+    root_ = screen_.make<Container>();
+    if (root_ == nullptr) {
+        return;
+    }
+    root_->set_padding(kListPadding);
+    root_->set_gap(kListGap);
+
+    title_label_ = add_label(
+        root_,
+        "Backup",
+        vars::TextStyleId::kHeadlineMd,
+        theme_.on_surface,
+        kListTitleHeight,
+        TextAlign::Center
+    );
+    add_label(
+        root_,
+        "Export an encrypted copy of your vault, or import one.",
+        vars::TextStyleId::kBodySm,
+        theme_.on_surface_variant,
+        36.0F,
+        TextAlign::Center
+    );
+    backup_status_label_ = add_label(
+        root_,
+        "",
+        vars::TextStyleId::kBodySm,
+        theme_.on_surface_variant,
+        kErrorHeight,
+        TextAlign::Center
+    );
+    backup_export_button_ =
+        add_button(root_, kBackupExportId, "Export backup", kButtonHeight);
+    backup_import_button_ = add_button(
+        root_,
+        kBackupImportId,
+        "Import backup",
+        kButtonHeight,
+        ButtonKind::Secondary
+    );
+    backup_back_button_ = add_button(
+        root_,
+        kBackupBackId,
+        "Back",
+        kButtonHeight,
+        ButtonKind::Secondary
+    );
+    error_label_ = add_label(
+        root_,
+        "",
+        vars::TextStyleId::kBodySm,
+        theme_.error,
+        kErrorHeight,
+        TextAlign::Center
+    );
+    refresh_backup_controls();
+}
+
+void AppModel::build_backup_export_screen() {
+    root_ = screen_.make<Container>();
+    if (root_ == nullptr) {
+        return;
+    }
+    root_->set_padding(kListPadding);
+    root_->set_gap(kListGap);
+
+    title_label_ = add_label(
+        root_,
+        "Export backup",
+        vars::TextStyleId::kHeadlineMd,
+        theme_.on_surface,
+        kListTitleHeight,
+        TextAlign::Center
+    );
+    const std::string file_label =
+        "File: " + short_file_name(std::filesystem::path(backup_path_));
+    add_label(
+        root_,
+        file_label.c_str(),
+        vars::TextStyleId::kBodySm,
+        theme_.on_surface_variant,
+        kErrorHeight,
+        TextAlign::Center
+    );
+    backup_password_field_ = add_text_field(
+        root_,
+        kBackupPasswordId,
+        "Backup password",
+        true,
+        kCompactFieldHeight
+    );
+    backup_confirm_field_ = add_text_field(
+        root_,
+        kBackupConfirmId,
+        "Confirm backup password",
+        true,
+        kCompactFieldHeight
+    );
+    error_label_ = add_label(
+        root_,
+        "",
+        vars::TextStyleId::kBodySm,
+        theme_.error,
+        kErrorHeight,
+        TextAlign::Center
+    );
+
+    HorizontalContainer *buttons_row = screen_.make<HorizontalContainer>();
+    if (buttons_row != nullptr) {
+        buttons_row->set_gap(8.0F);
+        root_->add_child(buttons_row);
+        backup_export_cancel_button_ = add_stretch_button(
+            buttons_row,
+            kBackupExportCancelId,
+            "Cancel",
+            kCompactButtonHeight,
+            ButtonKind::Secondary
+        );
+        backup_export_submit_button_ = add_stretch_button(
+            buttons_row,
+            kBackupExportSubmitId,
+            "Export",
+            kCompactButtonHeight,
+            ButtonKind::Primary
+        );
+    }
+}
+
+void AppModel::build_backup_import_screen() {
+    root_ = screen_.make<Container>();
+    if (root_ == nullptr) {
+        return;
+    }
+    root_->set_padding(kListPadding);
+    root_->set_gap(kListGap);
+
+    title_label_ = add_label(
+        root_,
+        "Import backup",
+        vars::TextStyleId::kHeadlineMd,
+        theme_.on_surface,
+        kListTitleHeight,
+        TextAlign::Center
+    );
+    const std::string file_label =
+        "File: " + short_file_name(std::filesystem::path(backup_path_));
+    add_label(
+        root_,
+        file_label.c_str(),
+        vars::TextStyleId::kBodySm,
+        theme_.on_surface_variant,
+        kErrorHeight,
+        TextAlign::Center
+    );
+    backup_password_field_ = add_text_field(
+        root_,
+        kBackupPasswordId,
+        "Backup password",
+        true,
+        kCompactFieldHeight
+    );
+    error_label_ = add_label(
+        root_,
+        "",
+        vars::TextStyleId::kBodySm,
+        theme_.error,
+        kErrorHeight,
+        TextAlign::Center
+    );
+
+    HorizontalContainer *buttons_row = screen_.make<HorizontalContainer>();
+    if (buttons_row != nullptr) {
+        buttons_row->set_gap(8.0F);
+        root_->add_child(buttons_row);
+        backup_import_cancel_button_ = add_stretch_button(
+            buttons_row,
+            kBackupImportCancelId,
+            "Cancel",
+            kCompactButtonHeight,
+            ButtonKind::Secondary
+        );
+        backup_import_submit_button_ = add_stretch_button(
+            buttons_row,
+            kBackupImportSubmitId,
+            "Continue",
+            kCompactButtonHeight,
+            ButtonKind::Primary
+        );
+    }
+}
+
+void AppModel::build_import_confirm_screen() {
+    root_ = screen_.make<Container>();
+    if (root_ == nullptr) {
+        return;
+    }
+    root_->set_padding(kListPadding);
+    root_->set_gap(kListGap);
+
+    title_label_ = add_label(
+        root_,
+        "Replace vault?",
+        vars::TextStyleId::kHeadlineMd,
+        theme_.on_surface,
+        kListTitleHeight,
+        TextAlign::Center
+    );
+    add_label(
+        root_,
+        "Importing replaces all current accounts and settings. This cannot be "
+        "undone.",
+        vars::TextStyleId::kBodyMd,
+        theme_.on_surface_variant,
+        44.0F,
+        TextAlign::Center
+    );
+    error_label_ = add_label(
+        root_,
+        "",
+        vars::TextStyleId::kBodySm,
+        theme_.error,
+        kErrorHeight,
+        TextAlign::Center
+    );
+
+    HorizontalContainer *buttons_row = screen_.make<HorizontalContainer>();
+    if (buttons_row != nullptr) {
+        buttons_row->set_gap(8.0F);
+        root_->add_child(buttons_row);
+        import_cancel_button_ = add_stretch_button(
+            buttons_row,
+            kImportCancelId,
+            "Cancel",
+            kCompactButtonHeight,
+            ButtonKind::Secondary
+        );
+        import_confirm_button_ = add_stretch_button(
+            buttons_row,
+            kImportConfirmId,
+            "Replace vault",
+            kCompactButtonHeight,
+            ButtonKind::Danger
+        );
+    }
+}
+
+void AppModel::build_auto_lock_screen() {
+    root_ = screen_.make<Container>();
+    if (root_ == nullptr) {
+        return;
+    }
+    root_->set_padding(kListPadding);
+    root_->set_gap(kListGap);
+
+    title_label_ = add_label(
+        root_,
+        "Auto-lock",
+        vars::TextStyleId::kHeadlineMd,
+        theme_.on_surface,
+        kListTitleHeight,
+        TextAlign::Center
+    );
+    auto_lock_current_label_ = add_label(
+        root_,
+        "",
+        vars::TextStyleId::kBodyMd,
+        theme_.on_surface,
+        24.0F,
+        TextAlign::Center
+    );
+    add_label(
+        root_,
+        "The vault locks after this much inactivity.",
+        vars::TextStyleId::kBodySm,
+        theme_.on_surface_variant,
+        36.0F,
+        TextAlign::Center
+    );
+
+    HorizontalContainer *preset_row = screen_.make<HorizontalContainer>();
+    if (preset_row != nullptr) {
+        preset_row->set_gap(8.0F);
+        root_->add_child(preset_row);
+        for (std::size_t index = 0; index < 5; ++index) {
+            const AutoLockPreset &preset     = kAutoLockPresets[index];
+            auto_lock_preset_buttons_[index] = add_stretch_button(
+                preset_row,
+                preset.id,
+                preset.label,
+                kCompactButtonHeight,
+                ButtonKind::Secondary
+            );
+        }
+    }
+
+    auto_lock_back_button_ = add_button(
+        root_,
+        kAutoLockBackId,
+        "Back",
+        kButtonHeight,
+        ButtonKind::Secondary
+    );
+    error_label_ = add_label(
+        root_,
+        "",
+        vars::TextStyleId::kBodySm,
+        theme_.error,
+        kErrorHeight,
+        TextAlign::Center
+    );
+    refresh_auto_lock_controls();
 }
 
 // --- List data ------------------------------------------------------------

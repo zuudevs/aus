@@ -31,6 +31,38 @@ into the release pull request or tracking issue.
       `totp.wasm`, `version.js`, `version.hpp`, build outputs, and token
       outputs remain untracked.
 
+## Desktop UI manual walkthrough
+
+Run on a Windows x64 desktop build (`build/desktop-debug-x64/app/desktop/Aus.exe`)
+before tagging a desktop release. Each failure mode must show an inline error
+(or stay put on cancel) without crashing, losing the draft, or modifying the
+vault.
+
+- [ ] Unlock with a wrong master password shows a clear error and leaves the
+      vault unchanged.
+- [ ] Add/edit with an invalid Base32 secret shows an inline error and keeps the
+      typed draft.
+- [ ] Export backup with an empty password, or with a mismatched confirmation,
+      shows an inline error and writes no file.
+- [ ] Export backup to an unwritable destination shows an inline error.
+- [ ] Import backup with a wrong password shows an inline error and leaves the
+      current vault unchanged.
+- [ ] Import backup with a corrupt or tampered file shows an inline error and
+      leaves the current vault unchanged.
+- [ ] Cancelling the export or import file dialog returns to the backup menu
+      with no error.
+- [ ] Cancelling the import replacement confirmation leaves the vault unchanged.
+- [ ] Auto-locking (or locking) while a file dialog is open discards the dialog
+      result; the late result does not reopen the flow.
+- [ ] Keyboard-only walkthrough: Tab / Shift+Tab / Enter / Space / Escape reach
+      and activate every control on the list, add/edit, delete, backup, import
+      confirmation, and auto-lock screens; the focus ring is always visible.
+- [ ] The theme toggle preserves the search query, filtered results, and any
+      open draft.
+- [ ] No control is clipped and the focus ring is visible at 640x480 (minimum)
+      and 1280x1024.
+- [ ] Window title, tray, and log output contain no secret values.
+
 ## Tag and publish
 
 - [ ] Tag the merged commit:

@@ -1,8 +1,10 @@
 #pragma once
 
 #include <aus/desktop/application/account_service.hpp>
+#include <aus/desktop/application/backup_service.hpp>
 #include <aus/desktop/application/totp_runtime.hpp>
 #include <aus/desktop/application/vault_service.hpp>
+#include <aus/desktop/domain/secure_bytes.hpp>
 #include <aus/desktop/domain/totp_algorithm.hpp>
 #include <aus/desktop/ui/arenas.hpp>
 #include <aus/desktop/ui/draw_list.hpp>
@@ -22,6 +24,26 @@
 #include <vector>
 
 namespace aus::desktop::ui {
+
+/// File dialog kind requested by `AppModel`; the host maps it to a platform
+/// save or open dialog with the matching backup filter.
+enum class FileDialogKind : std::uint8_t {
+    SaveBackup,
+    OpenBackup,
+};
+
+/// Result reported back by the host for one file dialog request.
+enum class FileDialogResultKind : std::uint8_t {
+    Selected,
+    Cancelled,
+    Failed,
+};
+
+struct FileDialogResult {
+    FileDialogResultKind kind{FileDialogResultKind::Cancelled};
+    std::string path;
+    std::string error;
+};
 
 /// Headless application model for the desktop UI: it owns the vault and
 /// account service interaction, the TOTP runtimes, the theme, the widget
@@ -58,6 +80,35 @@ public:
     static constexpr WidgetId kDeleteConfirmId = 30;
     static constexpr WidgetId kDeleteCancelId  = 31;
 
+    // List header actions.
+    static constexpr WidgetId kBackupId   = 40;
+    static constexpr WidgetId kThemeId    = 41;
+    static constexpr WidgetId kAutoLockId = 42;
+
+    // Backup menu and export form.
+    static constexpr WidgetId kBackupExportId       = 43;
+    static constexpr WidgetId kBackupImportId       = 44;
+    static constexpr WidgetId kBackupBackId         = 45;
+    static constexpr WidgetId kBackupPasswordId     = 46;
+    static constexpr WidgetId kBackupConfirmId      = 47;
+    static constexpr WidgetId kBackupExportSubmitId = 48;
+    static constexpr WidgetId kBackupExportCancelId = 49;
+
+    // Backup import flow.
+    static constexpr WidgetId kBackupImportSubmitId = 50;
+    static constexpr WidgetId kBackupImportCancelId = 51;
+    static constexpr WidgetId kImportConfirmId      = 52;
+    static constexpr WidgetId kImportCancelId       = 53;
+
+    // Auto-lock settings.
+    static constexpr WidgetId kAutoLockBackId = 54;
+
+    static constexpr WidgetId kAutoLock1MinId  = 60;
+    static constexpr WidgetId kAutoLock5MinId  = 61;
+    static constexpr WidgetId kAutoLock15MinId = 62;
+    static constexpr WidgetId kAutoLock30MinId = 63;
+    static constexpr WidgetId kAutoLockNeverId = 64;
+
     /// Row action ids occupy `kRowActionBase + slot * kRowActionsPerRow +
     /// action` for the bounded visible row slots.
     static constexpr WidgetId kRowActionBase    = 100;
@@ -85,11 +136,22 @@ public:
         AddAccount,
         EditAccount,
         DeleteConfirm,
+        Backup,
+        BackupExport,
+        BackupImport,
+        BackupImportConfirm,
+        AutoLockSettings,
     };
 
     /// Platform clipboard writer injected by the host; the model only ever
     /// passes the current code, never logs or persists it.
     using ClipboardWriter = std::function<void(std::string_view)>;
+
+    /// Host adapter that opens a save/open file dialog for `request_id`. The
+    /// host reports the outcome through `complete_file_dialog`; results with a
+    /// stale id (after lock, auto-lock, or leaving the flow) are ignored.
+    using FileDialogLauncher =
+        std::function<void(std::uint64_t request_id, FileDialogKind kind)>;
 
     explicit AppModel(
         application::VaultService &vault,
@@ -103,8 +165,21 @@ public:
     AppModel &operator=(const AppModel &) = delete;
 
     void set_theme_mode(ThemeMode mode);
+    void toggle_theme();
     [[nodiscard]] const Theme &theme() const noexcept { return theme_; }
     [[nodiscard]] ThemeMode theme_mode() const noexcept { return mode_; }
+
+    /// Installs the host file dialog launcher; empty means dialogs are
+    /// unavailable and requesting one reports an inline error.
+    void set_file_dialog_launcher(FileDialogLauncher launcher);
+    /// Reports a host dialog outcome. Unknown or stale request ids are ignored.
+    void complete_file_dialog(
+        std::uint64_t request_id,
+        const FileDialogResult &result
+    );
+    [[nodiscard]] bool file_dialog_pending() const noexcept {
+        return pending_dialog_id_ != 0;
+    }
 
     /// Lays out the current screen's centered card for a `window_width` x
     /// `window_height` client area.
@@ -143,6 +218,21 @@ public:
     void toggle_secret_reveal();
     void copy_account_code(std::string_view id);
     void change_page(int delta);
+
+    // --- Backup flow commands --------------------------------------------
+
+    void open_backup();
+    void request_backup_export();
+    void request_backup_import();
+    void submit_backup_export();
+    void submit_backup_import();
+    void confirm_backup_import();
+
+    // --- Auto-lock settings commands -------------------------------------
+
+    void open_auto_lock_settings();
+    void apply_auto_lock_preset(std::uint32_t seconds);
+    void submit_auto_lock();
 
     [[nodiscard]] AccountView account_view() const noexcept { return view_; }
 
@@ -240,6 +330,58 @@ public:
         return delete_cancel_button_;
     }
 
+    // Header and backup flow accessors.
+    [[nodiscard]] Button *backup_button() const noexcept {
+        return backup_button_;
+    }
+    [[nodiscard]] Button *theme_button() const noexcept {
+        return theme_button_;
+    }
+    [[nodiscard]] Button *auto_lock_button() const noexcept {
+        return auto_lock_button_;
+    }
+    [[nodiscard]] Button *backup_export_button() const noexcept {
+        return backup_export_button_;
+    }
+    [[nodiscard]] Button *backup_import_button() const noexcept {
+        return backup_import_button_;
+    }
+    [[nodiscard]] Button *backup_back_button() const noexcept {
+        return backup_back_button_;
+    }
+    [[nodiscard]] TextField *backup_password_field() const noexcept {
+        return backup_password_field_;
+    }
+    [[nodiscard]] TextField *backup_confirm_field() const noexcept {
+        return backup_confirm_field_;
+    }
+    [[nodiscard]] Button *backup_export_submit_button() const noexcept {
+        return backup_export_submit_button_;
+    }
+    [[nodiscard]] Button *backup_export_cancel_button() const noexcept {
+        return backup_export_cancel_button_;
+    }
+    [[nodiscard]] Button *backup_import_submit_button() const noexcept {
+        return backup_import_submit_button_;
+    }
+    [[nodiscard]] Button *backup_import_cancel_button() const noexcept {
+        return backup_import_cancel_button_;
+    }
+    [[nodiscard]] Button *import_confirm_button() const noexcept {
+        return import_confirm_button_;
+    }
+    [[nodiscard]] Button *import_cancel_button() const noexcept {
+        return import_cancel_button_;
+    }
+    [[nodiscard]] const std::string &backup_path() const noexcept {
+        return backup_path_;
+    }
+
+    // Auto-lock settings accessors.
+    [[nodiscard]] Button *auto_lock_back_button() const noexcept {
+        return auto_lock_back_button_;
+    }
+
 private:
     struct AccountRuntime {
         std::string id;
@@ -272,6 +414,16 @@ private:
     void build_account_list_screen();
     void build_account_form_screen(bool editing);
     void build_delete_screen();
+    void build_backup_screen();
+    void build_backup_export_screen();
+    void build_backup_import_screen();
+    void build_import_confirm_screen();
+    void build_auto_lock_screen();
+    void start_backup_dialog(FileDialogKind kind);
+    void refresh_backup_controls();
+    void refresh_auto_lock_controls();
+    void reset_backup_state() noexcept;
+    void clear_pending_dialog() noexcept;
     void draw_focus_ring(DrawList *draw_list);
     void process_actions();
     void process_action(const UiAction &action);
@@ -387,6 +539,7 @@ private:
 
     application::VaultService &vault_;
     application::AccountService accounts_;
+    application::BackupService backup_;
     Theme theme_;
     ThemeMode mode_;
     application::TotpRuntime::WallClock wall_clock_;
@@ -447,6 +600,36 @@ private:
     std::string pending_delete_id_;
     Button *delete_confirm_button_ = nullptr;
     Button *delete_cancel_button_  = nullptr;
+
+    // List header actions.
+    Button *backup_button_    = nullptr;
+    Button *theme_button_     = nullptr;
+    Button *auto_lock_button_ = nullptr;
+
+    // Backup flow state.
+    std::string backup_path_;
+    domain::SecureBytes backup_password_;
+    FileDialogLauncher file_dialog_launcher_;
+    std::uint64_t next_file_dialog_id_ = 1;
+    std::uint64_t pending_dialog_id_   = 0;
+    FileDialogKind pending_dialog_kind_{FileDialogKind::SaveBackup};
+    Button *backup_export_button_        = nullptr;
+    Button *backup_import_button_        = nullptr;
+    Button *backup_back_button_          = nullptr;
+    TextField *backup_password_field_    = nullptr;
+    TextField *backup_confirm_field_     = nullptr;
+    Button *backup_export_submit_button_ = nullptr;
+    Button *backup_export_cancel_button_ = nullptr;
+    Button *backup_import_submit_button_ = nullptr;
+    Button *backup_import_cancel_button_ = nullptr;
+    Button *import_confirm_button_       = nullptr;
+    Button *import_cancel_button_        = nullptr;
+    Label *backup_status_label_          = nullptr;
+
+    // Auto-lock settings state.
+    Button *auto_lock_back_button_       = nullptr;
+    Label *auto_lock_current_label_      = nullptr;
+    Button *auto_lock_preset_buttons_[5] = {};
 
     // Per-account TOTP runtimes keep countdown state stable across accounts.
     std::vector<AccountRuntime> runtimes_;
