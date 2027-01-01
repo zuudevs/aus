@@ -218,9 +218,10 @@ The functional UI builds on the foundation as a desktop application layer
   vault path resolution, the clipboard adapter (`SDL_SetClipboardText` confined
   here, injected into `AppModel` as a callback), and the backup file-dialog
   adapter (`SDL_ShowSaveFileDialog` / `SDL_ShowOpenFileDialog` with an
-  `.ausb` filter; the request id round-trips through `userdata` as an integer
-  and results are parked on a mutex queue drained on the main thread, since the
-  native callback may fire off-thread).
+  `.ausb` filter; the one in-flight request id is recorded in an atomic read
+  by the callback — the model allows only one pending dialog — and results are
+  parked on a mutex queue drained on the main thread, since the native callback
+  may fire off-thread).
 
 This completes the backup export/import UI, auto-lock settings, theme toggle,
 and contrast polish (issue #8). The release checklist's manual failure-mode

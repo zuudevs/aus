@@ -5,8 +5,9 @@ of `aus`. Phase 1 covers repository and build foundations; Phase 2 covers vault
 functionality. Status values:
 
 - **Done**: implemented and verified locally and in remote CI.
-- **Implemented**: implemented and locally verified; end-to-end remote
-  verification pending (for example, the first release tag run).
+- **Implemented**: implemented and locally verified; end-to-end remote or manual
+  verification pending (for example, the manual UI walkthrough or the first
+  release tag run).
 - **Not started**: planned for Phase 2.
 - **Out of scope**: explicitly deferred from the MVP.
 
@@ -14,6 +15,9 @@ Severity levels and release gates are defined in
 [Severity and release gates](severity-and-gates.md). A release cannot proceed
 while any open item has severity **Blocker**, or any **Critical** item lacks a
 fix or written waiver.
+
+Verification evidence for the current desktop MVP candidate is recorded in the
+[release checklist](checklist.md#mvp-readiness-evidence).
 
 ## Phase 1 — Foundation
 
@@ -39,39 +43,39 @@ fix or written waiver.
 
 | ID | Area | Requirement | Verification | Status |
 | --- | --- | --- | --- | --- |
-| VLT-01 | Vault | Create a local encrypted vault protected by a master password; no plaintext secret is written to disk | Inspect created files; automated check that secret bytes are absent from disk files | Implemented; manual UI check and remote CI pending |
-| VLT-02 | Vault | Unlock with the correct password; wrong password fails with a clear error and leaves the vault unchanged | Unit + integration tests; manual UI check | Implemented; manual UI check and remote CI pending |
-| VLT-03 | Vault | Key derivation uses a memory-hard KDF with a unique random salt per vault and stored parameters | KDF parameter inspection; vector tests; distinct-salt test | Implemented; manual UI check and remote CI pending |
-| VLT-04 | Vault | Vault payload is protected with authenticated encryption; tampering or truncation is detected | Tamper tests (flip/truncate bytes) return authentication failure | Implemented; manual UI check and remote CI pending |
-| VLT-05 | Vault | Locking (manual and inactivity auto-lock) clears derived keys and plaintext secrets from memory as far as practical and re-prompts on next access | Code review; lock/unlock behaviour tests | Implemented; manual UI check and remote CI pending |
-| VLT-06 | Vault | Vault file format carries a format version; unsupported versions fail closed without data loss | Version header tests; future-version rejection test | Implemented; manual UI check and remote CI pending |
+| VLT-01 | Vault | Create a local encrypted vault protected by a master password; no plaintext secret is written to disk | Inspect created files; automated check that secret bytes are absent from disk files | Implemented; manual UI check pending |
+| VLT-02 | Vault | Unlock with the correct password; wrong password fails with a clear error and leaves the vault unchanged | Unit + integration tests; manual UI check | Implemented; manual UI check pending |
+| VLT-03 | Vault | Key derivation uses a memory-hard KDF with a unique random salt per vault and stored parameters | KDF parameter inspection; vector tests; distinct-salt test | Implemented; manual UI check pending |
+| VLT-04 | Vault | Vault payload is protected with authenticated encryption; tampering or truncation is detected | Tamper tests (flip/truncate bytes) return authentication failure | Implemented; manual UI check pending |
+| VLT-05 | Vault | Locking (manual and inactivity auto-lock) clears derived keys and plaintext secrets from memory as far as practical and re-prompts on next access | Code review; lock/unlock behaviour tests | Implemented; manual UI check pending |
+| VLT-06 | Vault | Vault file format carries a format version; unsupported versions fail closed without data loss | Version header tests; future-version rejection test | Implemented; manual UI check pending |
 
 ### Accounts
 
 | ID | Area | Requirement | Verification | Status |
 | --- | --- | --- | --- | --- |
-| ACC-01 | Accounts | Add an account with issuer, label, Base32 secret (case-insensitive, spaces allowed), algorithm (SHA-1/SHA-256/SHA-512), digits (6–8), and period (≥1 s) | Application tests; UI flow tests; manual UI flow | Implemented; manual UI check and remote CI pending |
-| ACC-02 | Accounts | Edit and delete accounts with atomic persistence; failures do not leave a partially written vault | Repository tests using fault injection; round-trip checks; UI flow tests | Implemented; manual UI check and remote CI pending |
-| ACC-03 | Accounts | Invalid Base32 characters, bad padding, secret lengths outside 1–64 bytes, invalid digits, and non-positive periods are rejected with actionable messages | Validation tests covering each failure mode; UI inline-error tests | Implemented; manual UI check and remote CI pending |
-| ACC-04 | Accounts | Search/filter accounts by issuer or label without revealing secrets | UI/application tests | Implemented; manual UI check and remote CI pending |
+| ACC-01 | Accounts | Add an account with issuer, label, Base32 secret (case-insensitive, spaces allowed), algorithm (SHA-1/SHA-256/SHA-512), digits (6–8), and period (≥1 s) | Application tests; UI flow tests; manual UI flow | Implemented; manual UI check pending |
+| ACC-02 | Accounts | Edit and delete accounts with atomic persistence; failures do not leave a partially written vault | Repository tests using fault injection; round-trip checks; UI flow tests | Implemented; manual UI check pending |
+| ACC-03 | Accounts | Invalid Base32 characters, bad padding, secret lengths outside 1–64 bytes, invalid digits, and non-positive periods are rejected with actionable messages | Validation tests covering each failure mode; UI inline-error tests | Implemented; manual UI check pending |
+| ACC-04 | Accounts | Search/filter accounts by issuer or label without revealing secrets | UI/application tests | Implemented; manual UI check pending |
 
 ### TOTP behaviour
 
 | ID | Area | Requirement | Verification | Status |
 | --- | --- | --- | --- | --- |
-| TOTP-01 | TOTP | Codes match RFC 6238/4226 reference vectors for SHA-1, SHA-256, and SHA-512 in the shared core | Existing C++/JS conformance suites plus desktop application tests | Implemented; remote CI and UI pending |
-| TOTP-02 | TOTP | Displayed code refreshes at period boundaries and countdown reflects remaining time using a monotonic clock | Deterministic clock tests; UI countdown tests; manual countdown check | Implemented; manual UI check and remote CI pending |
-| TOTP-03 | TOTP | Time-step boundaries handle 30 s and custom periods, including last valid second and rollover | Boundary tests around `period - 1`, `period`, and multi-period windows; UI rollover tests | Implemented; manual UI check and remote CI pending |
+| TOTP-01 | TOTP | Codes match RFC 6238/4226 reference vectors for SHA-1, SHA-256, and SHA-512 in the shared core | Existing C++/JS conformance suites plus desktop application tests | Implemented; manual UI check pending |
+| TOTP-02 | TOTP | Displayed code refreshes at period boundaries and countdown reflects remaining time using a monotonic clock | Deterministic clock tests; UI countdown tests; manual countdown check | Implemented; manual UI check pending |
+| TOTP-03 | TOTP | Time-step boundaries handle 30 s and custom periods, including last valid second and rollover | Boundary tests around `period - 1`, `period`, and multi-period windows; UI rollover tests | Implemented; manual UI check pending |
 | TOTP-04 | TOTP | Copying a code uses the local clipboard and does not log or persist the code | Clipboard callback tests; manual UI check; log capture inspection | Implemented; manual UI check and log review pending |
 
 ### Encrypted backup (MVP scope)
 
 | ID | Area | Requirement | Verification | Status |
 | --- | --- | --- | --- | --- |
-| BAK-01 | Backup | Export produces an encrypted backup file containing all vault data and accounts, protected by a user-supplied backup password with confirmation | Export tests; inspect backup bytes for plaintext secret/issuer/label absence; UI export flow test | Implemented; remote CI pending |
-| BAK-02 | Backup | Import with the correct password restores all accounts and settings identically; wrong password or tampered backup is rejected without modifying the current vault | Round-trip and negative tests; UI error and replacement-confirmation tests | Implemented; remote CI pending |
-| BAK-03 | Backup | Backup container is versioned, uses a unique random salt and nonce per export, and authenticates header + ciphertext | Export format tests; two-export uniqueness test; tamper tests | Implemented; remote CI pending |
-| BAK-04 | Backup | Backup round-trip preserves algorithm, digits, period, issuer, label, and secrets for all supported combinations, including Unicode labels | Automated property/table tests | Implemented; remote CI pending |
+| BAK-01 | Backup | Export produces an encrypted backup file containing all vault data and accounts, protected by a user-supplied backup password with confirmation | Export tests; inspect backup bytes for plaintext secret/issuer/label absence; UI export flow test | Done |
+| BAK-02 | Backup | Import with the correct password restores all accounts and settings identically; wrong password or tampered backup is rejected without modifying the current vault | Round-trip and negative tests; UI error and replacement-confirmation tests | Done |
+| BAK-03 | Backup | Backup container is versioned, uses a unique random salt and nonce per export, and authenticates header + ciphertext | Export format tests; two-export uniqueness test; tamper tests | Done |
+| BAK-04 | Backup | Backup round-trip preserves algorithm, digits, period, issuer, label, and secrets for all supported combinations, including Unicode labels | Automated property/table tests | Done |
 
 ### Desktop UX
 
@@ -87,12 +91,12 @@ fix or written waiver.
 
 | ID | Area | Requirement | Verification | Status |
 | --- | --- | --- | --- | --- |
-| QLT-01 | CI | `ci-gate` passes on the release candidate commit for all relevant areas | GitHub Actions run | Not started |
-| QLT-02 | Packaging | Release zip contains `Aus.exe`, required runtime DLLs, fonts, and atlas; extracted app runs standalone on a clean Windows x64 machine | Unzip inspection; clean-machine smoke test | Not started |
-| QLT-03 | Supply chain | No generated binaries or version-generated files are committed; dependencies remain pinned in `vcpkg.json` | `git status`/`git ls-files`; review | Not started |
-| QLT-04 | Testing | Unit/integration tests cover vault, accounts, backup, and TOTP application flows; Python tooling tests stay green | Test suite run | Implemented; remote CI pending |
-| QLT-05 | Security | Secrets never appear in logs, crash reports, or temporary files; backup and vault writes are atomic (temp file + replace) | Code review; targeted tests; manual log review | Not started |
-| QLT-06 | Performance | Any performance claim is backed by before/after measurements using the documented benchmark method | Benchmark report in PR/issue | Not started |
+| QLT-01 | CI | `ci-gate` passes on the release candidate commit for all relevant areas | GitHub Actions run | Implemented; post-merge candidate `ci-gate` run pending |
+| QLT-02 | Packaging | Release zip contains `Aus.exe`, required runtime DLLs, fonts, and atlas; extracted app runs standalone on a clean Windows x64 machine | Unzip inspection; clean-machine smoke test | Implemented; first tag run and clean-machine smoke test pending |
+| QLT-03 | Supply chain | No generated binaries or version-generated files are committed; dependencies remain pinned in `vcpkg.json` | `git status`/`git ls-files`; review | Done |
+| QLT-04 | Testing | Unit/integration tests cover vault, accounts, backup, and TOTP application flows; Python tooling tests stay green | Test suite run | Done |
+| QLT-05 | Security | Secrets never appear in logs, crash reports, or temporary files; backup and vault writes are atomic (temp file + replace) | Code review; targeted tests; manual log review | Implemented; manual log review pending |
+| QLT-06 | Performance | Any performance claim is backed by before/after measurements using the documented benchmark method | Benchmark report in PR/issue | Done |
 | QLT-07 | Docs | User-facing README documents vault creation, unlock, backup export/import, and recovery limitations | Documentation review | Done |
 
 ## Explicitly out of scope for MVP
