@@ -13,6 +13,12 @@
 #include <SDL3/SDL_dialog.h>
 #include <SDL3_ttf/SDL_ttf.h>
 
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -40,6 +46,16 @@ constexpr int kWindowHeight            = 720;
 constexpr int kMinWidth                = 640;
 constexpr int kMinHeight               = 480;
 constexpr std::size_t kFrameArenaBytes = std::size_t{96} * 1024;
+
+/// The current process id. Measurement runs name their temporary vault after
+/// it so concurrent runs never share — or delete — each other's file.
+std::uint64_t current_process_id() {
+#if defined(_WIN32)
+    return static_cast<std::uint64_t>(::_getpid());
+#else
+    return static_cast<std::uint64_t>(::getpid());
+#endif
+}
 
 KeyCode map_scancode(SDL_Scancode scancode) {
     switch (scancode) {
@@ -219,7 +235,11 @@ int run() {
         std::error_code ignored;
         const std::filesystem::path temp_dir =
             std::filesystem::temp_directory_path(ignored);
-        vault_path = temp_dir / "aus-event-loop-measure.aus";
+        // An isolated, per-process path: concurrent measurement runs never
+        // share or remove each other's vault, and the stale file removed here
+        // (if any) belongs to this process, not to another run.
+        vault_path = temp_dir / ("aus-event-loop-measure-" +
+                                 std::to_string(current_process_id()) + ".aus");
         std::filesystem::remove(vault_path, ignored);
     }
 
@@ -506,6 +526,12 @@ int run() {
                         dialogs_drained || auto_lock_locked)) {
             render_frame(delta_time);
         }
+    }
+
+    if (measuring) {
+        // Clean up this run's isolated vault file; it belongs to this process.
+        std::error_code ignored;
+        std::filesystem::remove(vault_path, ignored);
     }
 
     renderer.shutdown();
