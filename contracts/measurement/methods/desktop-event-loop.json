@@ -1,0 +1,82 @@
+{
+  "contract": "aus.measurement.method",
+  "contract_version": "1.0.0",
+  "id": "desktop.event-loop",
+  "version": "1.0.0",
+  "title": "Desktop event loop: idle CPU, wakeups, and input-to-frame latency",
+  "description": "Measures the Aus desktop event loop while the window is visible and idle. One run produces three metrics so a loop change is judged like-for-like: process CPU during no-input windows, loop wakeups per second, and the latency from a synthetic input event to the frame that presents it. The app runs against a fresh temporary vault (creation screen), so nothing is scheduled and the only wakeups are the loop's own.",
+  "kind": "resource",
+  "procedure": [
+    "Launch the release desktop app with AUS_MEASURE set and a fresh temporary vault so the creation screen is shown; provide no user input.",
+    "Warm up the loop for warmup_ms with no measurement so font, atlas, and first-frame caches settle.",
+    "For each of sample_count idle windows: record process CPU time and the loop wakeup counter, wait idle_window_ms with no input, record both again. idle_cpu = (CPU seconds delta / window seconds) * 100; wakeups = wakeup delta / window seconds.",
+    "Separate consecutive idle windows by inter_sample_gap_ms with no measurement.",
+    "For each of sample_count latency samples: post one synthetic input event, record the monotonic time at injection, and record the monotonic time after the frame presenting its processing is presented. input_frame_latency = frame time - injection time, in milliseconds.",
+    "Separate latency samples by latency_inject_interval_ms. A sample whose input is not dequeued or whose frame does not arrive within latency_timeout_ms is discarded; the run is valid while every metric keeps at least one sample, otherwise it is recorded invalid with reasons.",
+    "The app writes the raw samples as JSON lines and exits; tools/measurement/event_loop_report.py turns them into a result document validated against this method."
+  ],
+  "parameters": {
+    "warmup_ms": 2000,
+    "idle_window_ms": 3000,
+    "inter_sample_gap_ms": 500,
+    "latency_inject_interval_ms": 200,
+    "latency_timeout_ms": 1000,
+    "sample_count": 7
+  },
+  "metrics": [
+    {
+      "id": "idle_cpu",
+      "description": "Process CPU utilization averaged over a no-input idle window, in percent of one core.",
+      "unit": "percent",
+      "direction": "lower_is_better",
+      "required": true,
+      "primary_statistic": "median",
+      "reported_statistics": ["median", "p95", "min", "max"]
+    },
+    {
+      "id": "wakeups",
+      "description": "Event-loop wakeups (iterations) per second during a no-input idle window.",
+      "unit": "wakeups/s",
+      "direction": "lower_is_better",
+      "required": true,
+      "primary_statistic": "median",
+      "reported_statistics": ["median", "p95", "min", "max"]
+    },
+    {
+      "id": "input_frame_latency",
+      "description": "Milliseconds from posting a synthetic input event to presenting the frame that follows its processing.",
+      "unit": "ms",
+      "direction": "lower_is_better",
+      "required": true,
+      "primary_statistic": "median",
+      "reported_statistics": ["median", "p95", "min", "max"]
+    }
+  ],
+  "execution": {
+    "clock": "monotonic",
+    "warmup_iterations": 0,
+    "sample_count": 7,
+    "iterations_per_sample": 1
+  },
+  "exclusion_policy": "A latency sample whose injected event is not dequeued or whose frame does not present within latency_timeout_ms is discarded and the injection is retried, up to a bounded number of attempts per sample. Idle windows always complete. If any metric still cannot collect execution.sample_count valid samples after retries, the run is recorded invalid with status_reasons naming the shortfall.",
+  "comparability_factors": [
+    "method.version",
+    "method.digest",
+    "build.preset",
+    "build.configuration",
+    "build.compiler",
+    "environment.os",
+    "environment.os_version",
+    "environment.architecture",
+    "environment.cpu_model",
+    "environment.logical_cpus",
+    "environment.memory_bytes",
+    "environment.runner_class",
+    "parameters"
+  ],
+  "environment": {
+    "build_profiles": ["release"],
+    "runner_classes": ["local", "ci"],
+    "notes": "Windows desktop app on a real display; the window stays on the creation screen (fresh temporary vault) so only the idle loop is measured and no TOTP countdown or auto-lock wake is scheduled."
+  }
+}

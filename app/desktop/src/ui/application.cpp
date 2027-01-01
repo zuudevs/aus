@@ -3,6 +3,8 @@
 #include <aus/desktop/application/file_vault_store.hpp>
 #include <aus/desktop/application/vault_service.hpp>
 #include <aus/desktop/ui/app_model.hpp>
+#include <aus/desktop/ui/event_loop_measurement.hpp>
+#include <aus/desktop/ui/loop_scheduler.hpp>
 #include <aus/desktop/version.hpp>
 
 #include "sdl_renderer.hpp"
@@ -11,10 +13,17 @@
 #include <SDL3/SDL_dialog.h>
 #include <SDL3_ttf/SDL_ttf.h>
 
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -37,6 +46,16 @@ constexpr int kWindowHeight            = 720;
 constexpr int kMinWidth                = 640;
 constexpr int kMinHeight               = 480;
 constexpr std::size_t kFrameArenaBytes = std::size_t{96} * 1024;
+
+/// The current process id. Measurement runs name their temporary vault after
+/// it so concurrent runs never share — or delete — each other's file.
+std::uint64_t current_process_id() {
+#if defined(_WIN32)
+    return static_cast<std::uint64_t>(::_getpid());
+#else
+    return static_cast<std::uint64_t>(::getpid());
+#endif
+}
 
 KeyCode map_scancode(SDL_Scancode scancode) {
     switch (scancode) {
@@ -103,6 +122,12 @@ std::vector<QueuedDialogResult> g_dialog_results;
 /// different thread than the one that opened the dialog.
 std::atomic<std::uint64_t> g_current_dialog_request_id{0};
 
+/// The application event type that wakes the event loop when a file dialog
+/// finishes. The dialog callback is a C function pointer (no capture) running
+/// on a native thread, so it reads the type from here; run() stores it from
+/// SDL_RegisterEvents before any dialog is shown. Zero means "not set yet".
+std::atomic<Uint32> g_dialog_wake_event{0};
+
 void SDLCALL backup_dialog_callback(
     void *userdata,
     const char *const *filelist,
@@ -122,8 +147,19 @@ void SDLCALL backup_dialog_callback(
         result.kind = aus::desktop::ui::FileDialogResultKind::Selected;
         result.path = filelist[0];
     }
-    std::lock_guard<std::mutex> lock(g_dialog_mutex);
-    g_dialog_results.push_back({request_id, std::move(result)});
+    {
+        std::lock_guard<std::mutex> lock(g_dialog_mutex);
+        g_dialog_results.push_back({request_id, std::move(result)});
+    }
+    // The event loop may be blocked in SDL_WaitEventTimeout; post a wake event
+    // so it drains the queued result promptly instead of waiting out its
+    // timeout. SDL_PushEvent is safe to call from this native thread.
+    const Uint32 wake = g_dialog_wake_event.load(std::memory_order_relaxed);
+    if (wake != 0) {
+        SDL_Event wake_event{};
+        wake_event.type = static_cast<SDL_EventType>(wake);
+        SDL_PushEvent(&wake_event);
+    }
 }
 
 } // namespace
@@ -186,8 +222,41 @@ int run() {
         SDL_Quit();
         return 1;
     }
-    const std::filesystem::path vault_path =
+    // Measurement mode (AUS_MEASURE set) drives a fixed sampling sequence and
+    // exits. It runs against a fresh temporary vault so the creation screen is
+    // shown deterministically: nothing is scheduled, so the only wakeups are
+    // the loop's own and the injected latency probes.
+    const char *measure_env = SDL_getenv("AUS_MEASURE");
+    const bool measuring    = measure_env != nullptr && measure_env[0] != '\0';
+
+    std::filesystem::path vault_path =
         std::filesystem::path(vault_directory) / "vault.aus";
+    if (measuring) {
+        std::error_code ec;
+        const std::filesystem::path temp_dir =
+            std::filesystem::temp_directory_path(ec);
+        if (ec || temp_dir.empty()) {
+            // Without a temp directory the vault path would fall back to the
+            // working directory, where removing or opening this file could hit
+            // something unrelated; abort instead.
+            std::fprintf(
+                stderr,
+                "Measurement mode could not resolve a temporary directory.\n"
+            );
+            SDL_DestroyRenderer(sdl);
+            SDL_DestroyWindow(window);
+            TTF_Quit();
+            SDL_Quit();
+            return 1;
+        }
+        // An isolated, per-process path: concurrent measurement runs never
+        // share or remove each other's vault, and the stale file removed here
+        // (if any) belongs to this process, not to another run.
+        vault_path = temp_dir / ("aus-event-loop-measure-" +
+                                 std::to_string(current_process_id()) + ".aus");
+        std::error_code ignored;
+        std::filesystem::remove(vault_path, ignored);
+    }
 
     application::FileVaultStore store(vault_path);
     application::VaultService vault(store);
@@ -259,104 +328,171 @@ int run() {
         }
     );
 
+    // Two application-defined event types: a latency probe for the measurement
+    // harness, and a wake the file-dialog thread posts so the loop drains its
+    // result instead of staying blocked in SDL_WaitEventTimeout.
+    const Uint32 user_event_base = SDL_RegisterEvents(2);
+    if (user_event_base == 0 && measuring) {
+        // Measurement mode cannot deliver latency probes without a valid probe
+        // event; fail instead of exiting successfully with missing samples.
+        std::fprintf(stderr, "SDL could not allocate event types.\n");
+        renderer.shutdown();
+        SDL_DestroyRenderer(sdl);
+        SDL_DestroyWindow(window);
+        TTF_Quit();
+        SDL_Quit();
+        return 1;
+    }
+    const SDL_EventType measure_event =
+        static_cast<SDL_EventType>(user_event_base);
+    const SDL_EventType dialog_wake_event =
+        static_cast<SDL_EventType>(user_event_base + 1);
+    // A zero base means allocation failed (only possible outside measurement
+    // mode here): leave the wake event unset so the dialog callback posts no
+    // wake and results drain on the next loop wake instead.
+    g_dialog_wake_event.store(
+        user_event_base == 0 ? 0 : user_event_base + 1,
+        std::memory_order_relaxed
+    );
+
+    // Measurement mode: a synthetic user event carries the latency probe so
+    // the loop can correlate an injection with the frame that follows it.
+    std::optional<EventLoopMeasurement> measurement;
+    std::ofstream measure_out;
+    if (measuring) {
+        const SDL_EventType probe_event = measure_event;
+        measurement.emplace(
+            EventLoopMeasurement::Config{},
+            [] { return static_cast<std::int64_t>(SDL_GetTicks()); },
+            [probe_event] {
+                SDL_Event event{};
+                event.type = probe_event;
+                SDL_PushEvent(&event);
+            },
+            [] { return process_cpu_seconds(); }
+        );
+        const char *out_path = SDL_getenv("AUS_MEASURE_OUT");
+        const std::string resolved =
+            out_path != nullptr && out_path[0] != '\0'
+                ? std::string(out_path)
+                : std::string("aus-event-loop-measurements.jsonl");
+        measure_out.open(resolved, std::ios::out | std::ios::trunc);
+        if (!measure_out) {
+            // Without a writable output the run would collect no samples yet
+            // still report success; fail loudly so automation cannot mistake
+            // it for a completed experiment.
+            std::fprintf(stderr, "Could not open measurement output.\n");
+            renderer.shutdown();
+            SDL_DestroyRenderer(sdl);
+            SDL_DestroyWindow(window);
+            TTF_Quit();
+            SDL_Quit();
+            return 1;
+        }
+    }
+
     FrameArena frame_arena(kFrameArenaBytes);
     DrawBatcher batcher(&frame_arena);
 
-    bool running      = true;
-    Uint64 last_ticks = SDL_GetTicks();
-    while (running) {
-        SDL_Event event{};
-        while (SDL_PollEvent(&event)) {
-            switch (event.type) {
-            case SDL_EVENT_QUIT:
-            case SDL_EVENT_WINDOW_CLOSE_REQUESTED: running = false; break;
-            case SDL_EVENT_MOUSE_MOTION:           {
-                InputEvent input{};
-                input.kind     = InputEvent::Kind::PointerMove;
-                input.position = Vec2{event.motion.x, event.motion.y};
-                model.handle_event(input);
-                break;
-            }
-            case SDL_EVENT_MOUSE_BUTTON_DOWN: {
-                if (event.button.button != SDL_BUTTON_LEFT) {
-                    break;
-                }
-                InputEvent input{};
-                input.kind     = InputEvent::Kind::PointerDown;
-                input.position = Vec2{event.button.x, event.button.y};
-                model.handle_event(input);
-                break;
-            }
-            case SDL_EVENT_MOUSE_BUTTON_UP: {
-                if (event.button.button != SDL_BUTTON_LEFT) {
-                    break;
-                }
-                InputEvent input{};
-                input.kind     = InputEvent::Kind::PointerUp;
-                input.position = Vec2{event.button.x, event.button.y};
-                model.handle_event(input);
-                break;
-            }
-            case SDL_EVENT_KEY_DOWN: {
-                InputEvent input{};
-                input.kind = InputEvent::Kind::KeyDown;
-                input.key  = map_scancode(event.key.scancode);
-                fill_key_modifiers(input, event.key);
-                model.handle_event(input);
-                break;
-            }
-            case SDL_EVENT_KEY_UP: {
-                InputEvent input{};
-                input.kind = InputEvent::Kind::KeyUp;
-                input.key  = map_scancode(event.key.scancode);
-                fill_key_modifiers(input, event.key);
-                model.handle_event(input);
-                break;
-            }
-            case SDL_EVENT_TEXT_INPUT: {
-                InputEvent input{};
-                input.kind = InputEvent::Kind::TextInput;
-                input.text = event.text.text;
-                model.handle_event(input);
-                break;
-            }
-            case SDL_EVENT_TEXT_EDITING: {
-                InputEvent input{};
-                input.kind = InputEvent::Kind::TextEditing;
-                input.text = event.edit.text;
-                model.handle_event(input);
-                break;
-            }
-            case SDL_EVENT_MOUSE_WHEEL: {
-                InputEvent input{};
-                input.kind     = InputEvent::Kind::Scroll;
-                input.scroll_y = event.wheel.y;
-                model.handle_event(input);
-                break;
-            }
-            default: break;
-            }
+    bool running = true;
+
+    // Wakes the loop on input/window events or on the scheduler's 1 Hz
+    // boundary; a wake that finds neither an event nor scheduled work renders
+    // nothing, so an idle UI does no periodic drawing.
+    LoopScheduler scheduler([] {
+        return static_cast<std::int64_t>(SDL_GetTicks());
+    });
+
+    // Routes one SDL event. The measurement probe and the dialog wake are
+    // handled here; real input goes to the model; window events (resize,
+    // expose, focus, DPI) fall through to the render decision, which redraws
+    // on any event. Quit stops the loop.
+    auto handle_sdl_event = [&](const SDL_Event &event) {
+        if (measurement && event.type == measure_event) {
+            // A latency probe was dequeued; mark it so the frame that follows
+            // closes the sample.
+            measurement->note_input(static_cast<std::int64_t>(SDL_GetTicks()));
+            return;
         }
-
-        // Drain any file-dialog results the native dialog thread queued. This
-        // is the only place the model is touched off the event handlers, and
-        // it runs on the main thread, so it is safe to mutate the model here.
-        std::vector<QueuedDialogResult> drained;
-        {
-            std::lock_guard<std::mutex> lock(g_dialog_mutex);
-            drained.swap(g_dialog_results);
+        if (event.type == dialog_wake_event) {
+            // The dialog thread queued a result; the drain below applies it.
+            return;
         }
-        for (QueuedDialogResult &queued : drained) {
-            model.complete_file_dialog(queued.request_id, queued.result);
+        switch (event.type) {
+        case SDL_EVENT_QUIT:
+        case SDL_EVENT_WINDOW_CLOSE_REQUESTED: running = false; break;
+        case SDL_EVENT_MOUSE_MOTION:           {
+            InputEvent input{};
+            input.kind     = InputEvent::Kind::PointerMove;
+            input.position = Vec2{event.motion.x, event.motion.y};
+            model.handle_event(input);
+            break;
         }
+        case SDL_EVENT_MOUSE_BUTTON_DOWN: {
+            if (event.button.button != SDL_BUTTON_LEFT) {
+                break;
+            }
+            InputEvent input{};
+            input.kind     = InputEvent::Kind::PointerDown;
+            input.position = Vec2{event.button.x, event.button.y};
+            model.handle_event(input);
+            break;
+        }
+        case SDL_EVENT_MOUSE_BUTTON_UP: {
+            if (event.button.button != SDL_BUTTON_LEFT) {
+                break;
+            }
+            InputEvent input{};
+            input.kind     = InputEvent::Kind::PointerUp;
+            input.position = Vec2{event.button.x, event.button.y};
+            model.handle_event(input);
+            break;
+        }
+        case SDL_EVENT_KEY_DOWN: {
+            InputEvent input{};
+            input.kind = InputEvent::Kind::KeyDown;
+            input.key  = map_scancode(event.key.scancode);
+            fill_key_modifiers(input, event.key);
+            model.handle_event(input);
+            break;
+        }
+        case SDL_EVENT_KEY_UP: {
+            InputEvent input{};
+            input.kind = InputEvent::Kind::KeyUp;
+            input.key  = map_scancode(event.key.scancode);
+            fill_key_modifiers(input, event.key);
+            model.handle_event(input);
+            break;
+        }
+        case SDL_EVENT_TEXT_INPUT: {
+            InputEvent input{};
+            input.kind = InputEvent::Kind::TextInput;
+            input.text = event.text.text;
+            model.handle_event(input);
+            break;
+        }
+        case SDL_EVENT_TEXT_EDITING: {
+            InputEvent input{};
+            input.kind = InputEvent::Kind::TextEditing;
+            input.text = event.edit.text;
+            model.handle_event(input);
+            break;
+        }
+        case SDL_EVENT_MOUSE_WHEEL: {
+            InputEvent input{};
+            input.kind     = InputEvent::Kind::Scroll;
+            input.scroll_y = event.wheel.y;
+            model.handle_event(input);
+            break;
+        }
+        default: break;
+        }
+    };
 
-        const Uint64 now = SDL_GetTicks();
-        const double delta_time =
-            static_cast<double>(now - last_ticks) / 1000.0;
-        last_ticks = now;
-
-        model.check_auto_lock();
-
+    // Arranges, updates, draws, and presents one frame, then tells the
+    // measurement harness the frame was presented (it ignores this unless a
+    // latency probe is pending).
+    auto render_frame = [&](double delta_time) {
         int output_width  = kWindowWidth;
         int output_height = kWindowHeight;
         SDL_GetCurrentRenderOutputSize(sdl, &output_width, &output_height);
@@ -375,7 +511,76 @@ int run() {
         renderer.render(batches);
         SDL_RenderPresent(sdl);
 
-        SDL_Delay(16);
+        if (measurement && !measurement->complete()) {
+            measurement->note_frame(static_cast<std::int64_t>(SDL_GetTicks()));
+        }
+    };
+
+    // Draw the first frame immediately so the window is not blank while the
+    // loop waits for events.
+    render_frame(0.0);
+
+    Uint64 last_ticks             = SDL_GetTicks();
+    bool measurement_write_failed = false;
+    while (running) {
+        const std::int64_t timeout_ms = scheduler.next_timeout_ms();
+        SDL_Event event{};
+        const bool got_event =
+            SDL_WaitEventTimeout(&event, static_cast<Sint32>(timeout_ms));
+        if (got_event) {
+            handle_sdl_event(event);
+            while (SDL_PollEvent(&event)) {
+                handle_sdl_event(event);
+            }
+        }
+
+        // Drain any file-dialog results the native dialog thread queued. This
+        // is the only place the model is touched off the event handlers, and
+        // it runs on the main thread, so it is safe to mutate the model here.
+        std::vector<QueuedDialogResult> drained;
+        {
+            std::lock_guard<std::mutex> lock(g_dialog_mutex);
+            drained.swap(g_dialog_results);
+        }
+        const bool dialogs_drained = !drained.empty();
+        for (QueuedDialogResult &queued : drained) {
+            model.complete_file_dialog(queued.request_id, queued.result);
+        }
+
+        const Uint64 now = SDL_GetTicks();
+        const double delta_time =
+            static_cast<double>(now - last_ticks) / 1000.0;
+        last_ticks = now;
+
+        const bool auto_lock_locked = model.check_auto_lock();
+
+        if (measurement && measurement->tick(static_cast<std::int64_t>(now))) {
+            measurement->write(measure_out);
+            measure_out.close();
+            if (!measure_out) {
+                // The destination became unwritable after open (disk full,
+                // network error); the samples are incomplete, so the run must
+                // not report success.
+                std::fprintf(stderr, "Failed to write measurement output.\n");
+                measurement_write_failed = true;
+            }
+            running = false;
+        }
+
+        // Render on an event (input, resize, expose, focus, dialog), on the
+        // 1 Hz boundary while something is scheduled to refresh, or after the
+        // auto-lock rebuilt the screen. An idle wake while nothing is
+        // scheduled renders nothing.
+        if (running && (got_event || model.has_scheduled_work() ||
+                        dialogs_drained || auto_lock_locked)) {
+            render_frame(delta_time);
+        }
+    }
+
+    if (measuring) {
+        // Clean up this run's isolated vault file; it belongs to this process.
+        std::error_code ignored;
+        std::filesystem::remove(vault_path, ignored);
     }
 
     renderer.shutdown();
@@ -383,7 +588,7 @@ int run() {
     SDL_DestroyWindow(window);
     TTF_Quit();
     SDL_Quit();
-    return 0;
+    return measurement_write_failed ? 1 : 0;
 }
 
 } // namespace aus::desktop::ui

@@ -7,8 +7,10 @@
 #include <aus/desktop/ui/arenas.hpp>
 #include <aus/desktop/ui/color.hpp>
 #include <aus/desktop/ui/draw_list.hpp>
+#include <aus/desktop/ui/event_loop_measurement.hpp>
 #include <aus/desktop/ui/geometry.hpp>
 #include <aus/desktop/ui/input.hpp>
+#include <aus/desktop/ui/loop_scheduler.hpp>
 #include <aus/desktop/ui/resources.hpp>
 #include <aus/desktop/ui/skins.hpp>
 #include <aus/desktop/ui/theme.hpp>
@@ -16,6 +18,7 @@
 #include <aus/desktop/ui/widgets.hpp>
 
 #include <cstdio>
+#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -1195,6 +1198,193 @@ void test_account_row_widget() {
     expect_eq(0u, grouped.size(), "inactive row draws nothing");
 }
 
+// --- Event loop measurement -------------------------------------------------
+
+// Counts how many times `needle` appears in `text`.
+std::size_t count_occurrences(std::string_view text, std::string_view needle) {
+    std::size_t count = 0;
+    std::size_t pos   = 0;
+    while ((pos = text.find(needle, pos)) != std::string_view::npos) {
+        ++count;
+        pos += needle.size();
+    }
+    return count;
+}
+
+void test_event_loop_measurement_sequence() {
+    std::int64_t now   = 0;
+    int poster_calls   = 0;
+    bool probe_pending = false;
+    int cpu_calls      = 0;
+
+    ui::EventLoopMeasurement::Config config;
+    config.warmup_ms                  = 100;
+    config.idle_window_ms             = 100;
+    config.inter_sample_gap_ms        = 50;
+    config.latency_inject_interval_ms = 50;
+    config.latency_timeout_ms         = 100;
+    config.sample_count               = 2;
+    config.max_latency_attempts       = 10;
+
+    ui::EventLoopMeasurement measurement(
+        config,
+        [&now] { return now; },
+        [&] {
+            ++poster_calls;
+            probe_pending = true;
+        },
+        [&cpu_calls] {
+            // Each call advances process CPU by 1 ms so every idle window sees
+            // a deterministic, non-zero CPU delta.
+            return static_cast<double>(cpu_calls++) * 0.001;
+        }
+    );
+
+    bool done = false;
+    for (int iter = 0; iter < 2000 && !done; ++iter) {
+        now  += 10;
+        done  = measurement.tick(now);
+        if (probe_pending) {
+            // Simulate the loop dequeuing the probe and presenting a frame in
+            // the same step; latency 0 is fine for a mechanism test.
+            measurement.note_input(now);
+            measurement.note_frame(now);
+            probe_pending = false;
+        }
+    }
+
+    expect(done, "measurement sequence completes");
+    expect(measurement.complete(), "complete() is true after the sequence");
+    expect(poster_calls >= 2, "a probe was injected per latency sample");
+
+    std::ostringstream out;
+    measurement.write(out);
+    const std::string text = out.str();
+    expect(
+        text.find("\"complete\":true") != std::string::npos,
+        "meta line reports complete"
+    );
+    expect_eq(
+        std::size_t{2},
+        count_occurrences(text, "\"metric\":\"idle_cpu\""),
+        "idle_cpu has one sample per window"
+    );
+    expect_eq(
+        std::size_t{2},
+        count_occurrences(text, "\"metric\":\"wakeups\""),
+        "wakeups has one sample per window"
+    );
+    expect_eq(
+        std::size_t{2},
+        count_occurrences(text, "\"metric\":\"input_frame_latency\""),
+        "one latency sample per injection"
+    );
+}
+
+void test_event_loop_measurement_latency_timeout() {
+    std::int64_t now = 0;
+    int poster_calls = 0;
+
+    ui::EventLoopMeasurement::Config config;
+    config.warmup_ms                  = 50;
+    config.idle_window_ms             = 50;
+    config.inter_sample_gap_ms        = 10;
+    config.latency_inject_interval_ms = 10;
+    config.latency_timeout_ms         = 100;
+    config.sample_count               = 3;
+    config.max_latency_attempts       = 4;
+
+    ui::EventLoopMeasurement measurement(
+        config,
+        [&now] { return now; },
+        [&] { ++poster_calls; }, // never respond: every sample times out
+        [] { return 0.0; }
+    );
+
+    bool done = false;
+    for (int iter = 0; iter < 5000 && !done; ++iter) {
+        now  += 10;
+        done  = measurement.tick(now);
+    }
+
+    expect(done, "sequence ends when the retry budget is spent");
+    expect_eq(
+        std::size_t{4},
+        std::size_t(poster_calls),
+        "attempt budget spent"
+    );
+
+    std::ostringstream out;
+    measurement.write(out);
+    const std::string text = out.str();
+    expect_eq(
+        std::size_t{0},
+        count_occurrences(text, "\"metric\":\"input_frame_latency\""),
+        "no latency sample survives when every frame times out"
+    );
+    expect_eq(
+        std::size_t{3},
+        count_occurrences(text, "\"metric\":\"idle_cpu\""),
+        "idle windows still complete without probes"
+    );
+}
+
+// --- Loop scheduler ---------------------------------------------------------
+
+void test_loop_scheduler() {
+    std::int64_t now = 0;
+    ui::LoopScheduler scheduler([&now] { return now; });
+
+    // The timeout is the distance to the next 1 Hz boundary, always in
+    // [1, kRefreshIntervalMs].
+    now = 0;
+    expect_eq(
+        std::int64_t{1000},
+        scheduler.next_timeout_ms(),
+        "on a boundary waits a full interval"
+    );
+    now = 250;
+    expect_eq(
+        std::int64_t{750},
+        scheduler.next_timeout_ms(),
+        "quarter into the interval waits 750 ms"
+    );
+    now = 999;
+    expect_eq(
+        std::int64_t{1},
+        scheduler.next_timeout_ms(),
+        "just before a boundary waits 1 ms"
+    );
+    now = 1000;
+    expect_eq(
+        std::int64_t{1000},
+        scheduler.next_timeout_ms(),
+        "re-aligns on the next boundary"
+    );
+    now = 1500;
+    expect_eq(
+        std::int64_t{500},
+        scheduler.next_timeout_ms(),
+        "mid interval waits half"
+    );
+    now = 5050;
+    expect_eq(
+        std::int64_t{950},
+        scheduler.next_timeout_ms(),
+        "arbitrary time rounds to the next boundary"
+    );
+
+    // The result never leaves the valid wait range.
+    for (std::int64_t sample = 0; sample < 5000; sample += 137) {
+        now                        = sample;
+        const std::int64_t timeout = scheduler.next_timeout_ms();
+        expect(
+            timeout >= 1 && timeout <= ui::LoopScheduler::kRefreshIntervalMs,
+            "timeout stays within [1, interval]"
+        );
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1225,6 +1415,9 @@ int main() {
         test_input_disabled_skipped_in_focus();
         test_countdown_material_mapping();
         test_account_row_widget();
+        test_event_loop_measurement_sequence();
+        test_event_loop_measurement_latency_timeout();
+        test_loop_scheduler();
     } catch (...) {
         return 1;
     }

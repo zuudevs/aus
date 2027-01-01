@@ -225,9 +225,17 @@ public:
     void lock_vault();
 
     /// Checks the inactivity auto-lock; if the vault timed out it locks and the
-    /// screen rebuilds to the unlock screen. The host calls this once per frame
-    /// before `arrange`. Returns true when a lock just happened.
+    /// screen rebuilds to the unlock screen. The host calls this on every event
+    /// -loop wake before `arrange`. Returns true when a lock just happened.
     bool check_auto_lock();
+
+    /// True when something is scheduled to refresh on the loop's wake cadence:
+    /// the vault is unlocked, so the TOTP countdown needs redrawing and the
+    /// auto-lock check is live. While the vault is locked or empty (creation /
+    /// unlock screen) nothing is scheduled and an idle wake renders nothing.
+    [[nodiscard]] bool has_scheduled_work() const noexcept {
+        return vault_.unlocked();
+    }
 
     // --- Account flow commands -------------------------------------------
 
