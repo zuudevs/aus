@@ -1,0 +1,56 @@
+{
+  "contract": "aus.measurement.method",
+  "contract_version": "1.0.0",
+  "id": "example.totp-sync",
+  "version": "1.0.0",
+  "title": "Example: synchronous TOTP call latency (synthetic)",
+  "description": "Illustrative method document used by schema tests only. It is not a benchmark definition or performance claim.",
+  "kind": "latency",
+  "procedure": [
+    "Warm up the binding with the fixed SHA-1 secret and timestamp.",
+    "Time iterations_per_sample synchronous calls with a monotonic clock.",
+    "Repeat for sample_count independent samples and report the declared statistics."
+  ],
+  "parameters": {
+    "algorithm": "SHA-1",
+    "digits": 6,
+    "period_seconds": 30,
+    "fixture": "public-rfc-6238-sha1",
+    "timestamp": 1700000000
+  },
+  "metrics": [
+    {
+      "id": "call_latency",
+      "description": "Elapsed wall time per synchronous call.",
+      "unit": "ns",
+      "direction": "lower_is_better",
+      "required": true,
+      "primary_statistic": "median",
+      "reported_statistics": ["median", "p95"]
+    }
+  ],
+  "execution": {
+    "clock": "monotonic",
+    "warmup_iterations": 1000,
+    "sample_count": 5,
+    "iterations_per_sample": 10000
+  },
+  "exclusion_policy": "A sample is invalid if the binding throws or returns a status other than OK. Invalid runs remain recorded with status invalid.",
+  "comparability_factors": [
+    "method.version",
+    "method.digest",
+    "build.preset",
+    "build.configuration",
+    "build.compiler",
+    "environment.os",
+    "environment.architecture",
+    "environment.cpu_model",
+    "environment.runner_class",
+    "parameters"
+  ],
+  "environment": {
+    "build_profiles": ["release"],
+    "runner_classes": ["local"],
+    "notes": "Synthetic example. Real methods belong in method documents introduced with their harness."
+  }
+}

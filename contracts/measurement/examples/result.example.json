@@ -1,0 +1,74 @@
+{
+  "contract": "aus.measurement.result",
+  "contract_version": "1.0.0",
+  "run_id": "example-20270101T000000Z",
+  "created_at": "2027-01-01T00:00:00Z",
+  "status": "valid",
+  "status_reasons": [],
+  "source": {
+    "repository": "https://github.com/zuudevs/aus",
+    "commit": "0000000000000000000000000000000000000000",
+    "dirty": false,
+    "ref": "example"
+  },
+  "build": {
+    "preset": "desktop-release-x64",
+    "configuration": "release",
+    "compiler": {
+      "name": "clang++",
+      "version": "23.1.2"
+    },
+    "flags_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "environment": {
+    "os": "Windows 11",
+    "os_version": "10.0.26100",
+    "architecture": "x64",
+    "cpu_model": "Example CPU",
+    "logical_cpus": 8,
+    "memory_bytes": 17179869184,
+    "runner_class": "local",
+    "power_plan": "Balanced"
+  },
+  "method": {
+    "id": "example.totp-sync",
+    "version": "1.0.0",
+    "digest": "6da3b21ef4f4a051188b076a1d6944b0843f7de1e8e770ebc78dbd2df5289f93",
+    "parameters": {
+      "algorithm": "SHA-1",
+      "digits": 6,
+      "period_seconds": 30,
+      "fixture": "public-rfc-6238-sha1",
+      "timestamp": 1700000000
+    }
+  },
+  "comparability": {
+    "key": "031d9a73bc2c5906c0b537956ba1997fd30d987704c9df0f1493f5566f623e4b",
+    "factors": {
+      "method.version": "1.0.0",
+      "method.digest": "6da3b21ef4f4a051188b076a1d6944b0843f7de1e8e770ebc78dbd2df5289f93",
+      "build.preset": "desktop-release-x64",
+      "build.configuration": "release",
+      "build.compiler": "clang++ 23.1.2",
+      "environment.os": "Windows 11",
+      "environment.architecture": "x64",
+      "environment.cpu_model": "Example CPU",
+      "environment.runner_class": "local",
+      "parameters": "{\"algorithm\":\"SHA-1\",\"digits\":6,\"fixture\":\"public-rfc-6238-sha1\",\"period_seconds\":30,\"timestamp\":1700000000}"
+    }
+  },
+  "metrics": [
+    {
+      "id": "call_latency",
+      "unit": "ns",
+      "sample_count": 5,
+      "statistics": {
+        "median": 1200.0,
+        "p95": 1229.0
+      },
+      "samples": [1190.0, 1205.0, 1200.0, 1235.0, 1185.0]
+    }
+  ],
+  "artifacts": [],
+  "notes": "Synthetic example for schema validation only; not a measurement claim."
+}

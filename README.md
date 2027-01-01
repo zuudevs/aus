@@ -122,6 +122,7 @@ the build.
 - [Release checklist](docs/release/checklist.md)
 - [GitHub delivery project](docs/project/github-project.md)
 - [Performance measurement policy](docs/performance.md)
+- [Measurement contract](docs/measurement-contract.md)
 
 ## License
 

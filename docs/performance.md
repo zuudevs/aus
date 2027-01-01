@@ -18,6 +18,16 @@ behaviour or correctness. Performance work follows these rules:
 6. **No regression surprises.** If a change trades memory for speed or vice
    versa, state the trade-off and include the relevant measurement.
 
+## Measurement contract
+
+Every recorded measurement is a method document plus a result document
+validated against the versioned contract in `contracts/measurement/v1/`.
+Schema, canonical digest, comparability, unit, and statistics rules are
+described in [the measurement contract](measurement-contract.md). The
+validator is `tools/measurement/validate.py`, and `tools/measurement/tests`
+runs as part of the Python tooling tests. A number that has not been produced
+through a validated method and result pair is not evidence.
+
 ## Existing benchmark entry points
 
 - TOTP JavaScript/WASM binding: `libs/totp/bindings/js/tests/bench.js`

@@ -1,0 +1,266 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:aus:measurement:method:v1",
+  "title": "Aus measurement method contract v1",
+  "description": "Defines how one measurable quantity is obtained. A result references a method by id, version, and canonical SHA-256 digest.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "contract_version",
+    "id",
+    "version",
+    "title",
+    "kind",
+    "procedure",
+    "metrics",
+    "execution",
+    "comparability_factors",
+    "environment"
+  ],
+  "properties": {
+    "contract": {
+      "const": "aus.measurement.method",
+      "description": "Identifies this schema family."
+    },
+    "contract_version": {
+      "type": "string",
+      "pattern": "^1\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+      "description": "Contract SemVer. Major 1 is accepted by the v1 schema line."
+    },
+    "id": {
+      "$ref": "#/$defs/identifier",
+      "description": "Stable method id, for example 'totp.generate'."
+    },
+    "version": {
+      "$ref": "#/$defs/semver",
+      "description": "Method version. Change it whenever the procedure, inputs, warmup, or measurement boundary changes."
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "kind": {
+      "enum": [
+        "latency",
+        "throughput",
+        "duration",
+        "size",
+        "resource",
+        "count",
+        "ratio"
+      ]
+    },
+    "procedure": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500
+      },
+      "description": "Ordered steps that define the measurement boundary and workload."
+    },
+    "parameters": {
+      "type": "object",
+      "description": "Declared workload parameters and their default values. A result records the actual values used.",
+      "additionalProperties": true
+    },
+    "metrics": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/metric"
+      }
+    },
+    "execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "clock",
+        "warmup_iterations",
+        "sample_count",
+        "iterations_per_sample"
+      ],
+      "properties": {
+        "clock": {
+          "enum": ["monotonic", "wall"],
+          "description": "Use monotonic for elapsed time; wall is only for calendar-time measurements."
+        },
+        "warmup_iterations": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sample_count": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Number of independent samples or runs. Timing methods should normally use at least 5-7."
+        },
+        "iterations_per_sample": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Measured operations inside one sample."
+        },
+        "seed": {
+          "type": "integer",
+          "description": "Seed for randomized workloads, when applicable."
+        }
+      }
+    },
+    "exclusion_policy": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000,
+      "description": "When a run or sample may be discarded, and how it is recorded."
+    },
+    "comparability_factors": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/factor"
+      },
+      "description": "Result factor keys that must be present before two results can be compared."
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["build_profiles", "runner_classes"],
+      "properties": {
+        "build_profiles": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": ["debug", "release", "relwithdebinfo", "minsizerel"]
+          }
+        },
+        "runner_classes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": ["local", "ci", "self-hosted"]
+          }
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      }
+    }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96,
+      "pattern": "^[a-z0-9][a-z0-9._-]*$"
+    },
+    "semver": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+    },
+    "unit": {
+      "enum": [
+        "ns",
+        "us",
+        "ms",
+        "s",
+        "bytes",
+        "KiB",
+        "MiB",
+        "count",
+        "ops/s",
+        "frames/s",
+        "wakeups/s",
+        "percent",
+        "ratio"
+      ]
+    },
+    "statistic": {
+      "enum": [
+        "median",
+        "mean",
+        "min",
+        "max",
+        "p95",
+        "p99",
+        "stdev"
+      ]
+    },
+    "factor": {
+      "enum": [
+        "build.preset",
+        "build.configuration",
+        "build.compiler",
+        "build.flags_digest",
+        "environment.os",
+        "environment.os_version",
+        "environment.architecture",
+        "environment.cpu_model",
+        "environment.logical_cpus",
+        "environment.memory_bytes",
+        "environment.display",
+        "environment.renderer",
+        "environment.gpu_model",
+        "environment.power_plan",
+        "environment.runner_class",
+        "method.version",
+        "method.digest",
+        "parameters"
+      ]
+    },
+    "metric": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "unit",
+        "direction",
+        "reported_statistics",
+        "primary_statistic"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "unit": {
+          "$ref": "#/$defs/unit"
+        },
+        "direction": {
+          "enum": ["lower_is_better", "higher_is_better", "informational"]
+        },
+        "required": {
+          "type": "boolean",
+          "default": true,
+          "description": "A valid run must report this metric."
+        },
+        "primary_statistic": {
+          "$ref": "#/$defs/statistic"
+        },
+        "reported_statistics": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/statistic"
+          },
+          "description": "Statistics that every valid result must provide for this metric."
+        }
+      }
+    }
+  }
+}
