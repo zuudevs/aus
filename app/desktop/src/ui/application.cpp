@@ -3,6 +3,7 @@
 #include <aus/desktop/application/file_vault_store.hpp>
 #include <aus/desktop/application/vault_service.hpp>
 #include <aus/desktop/ui/app_model.hpp>
+#include <aus/desktop/ui/event_loop_measurement.hpp>
 #include <aus/desktop/version.hpp>
 
 #include "sdl_renderer.hpp"
@@ -15,6 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -186,8 +188,22 @@ int run() {
         SDL_Quit();
         return 1;
     }
-    const std::filesystem::path vault_path =
+    // Measurement mode (AUS_MEASURE set) drives a fixed sampling sequence and
+    // exits. It runs against a fresh temporary vault so the creation screen is
+    // shown deterministically: nothing is scheduled, so the only wakeups are
+    // the loop's own and the injected latency probes.
+    const char *measure_env = SDL_getenv("AUS_MEASURE");
+    const bool measuring    = measure_env != nullptr && measure_env[0] != '\0';
+
+    std::filesystem::path vault_path =
         std::filesystem::path(vault_directory) / "vault.aus";
+    if (measuring) {
+        std::error_code ignored;
+        const std::filesystem::path temp_dir =
+            std::filesystem::temp_directory_path(ignored);
+        vault_path = temp_dir / "aus-event-loop-measure.aus";
+        std::filesystem::remove(vault_path, ignored);
+    }
 
     application::FileVaultStore store(vault_path);
     application::VaultService vault(store);
@@ -259,6 +275,35 @@ int run() {
         }
     );
 
+    // Measurement mode: a synthetic user event carries the latency probe so
+    // the loop can correlate an injection with the frame that follows it.
+    std::optional<EventLoopMeasurement> measurement;
+    SDL_EventType measure_event = static_cast<SDL_EventType>(0);
+    std::ofstream measure_out;
+    if (measuring) {
+        measure_event = static_cast<SDL_EventType>(SDL_RegisterEvents(1));
+        const SDL_EventType probe_event = measure_event;
+        measurement.emplace(
+            EventLoopMeasurement::Config{},
+            [] { return static_cast<std::int64_t>(SDL_GetTicks()); },
+            [probe_event] {
+                SDL_Event event{};
+                event.type = probe_event;
+                SDL_PushEvent(&event);
+            },
+            [] { return process_cpu_seconds(); }
+        );
+        const char *out_path = SDL_getenv("AUS_MEASURE_OUT");
+        const std::string resolved =
+            out_path != nullptr && out_path[0] != '\0'
+                ? std::string(out_path)
+                : std::string("aus-event-loop-measurements.jsonl");
+        measure_out.open(resolved, std::ios::out | std::ios::trunc);
+        if (!measure_out) {
+            std::fprintf(stderr, "Could not open measurement output.\n");
+        }
+    }
+
     FrameArena frame_arena(kFrameArenaBytes);
     DrawBatcher batcher(&frame_arena);
 
@@ -267,6 +312,14 @@ int run() {
     while (running) {
         SDL_Event event{};
         while (SDL_PollEvent(&event)) {
+            if (measurement && event.type == measure_event) {
+                // A latency probe was dequeued; mark it so the next presented
+                // frame closes the sample.
+                measurement->note_input(
+                    static_cast<std::int64_t>(SDL_GetTicks())
+                );
+                continue;
+            }
             switch (event.type) {
             case SDL_EVENT_QUIT:
             case SDL_EVENT_WINDOW_CLOSE_REQUESTED: running = false; break;
@@ -357,6 +410,12 @@ int run() {
 
         model.check_auto_lock();
 
+        if (measurement && measurement->tick(static_cast<std::int64_t>(now))) {
+            measurement->write(measure_out);
+            measure_out.close();
+            running = false;
+        }
+
         int output_width  = kWindowWidth;
         int output_height = kWindowHeight;
         SDL_GetCurrentRenderOutputSize(sdl, &output_width, &output_height);
@@ -374,6 +433,10 @@ int run() {
         SDL_RenderClear(sdl);
         renderer.render(batches);
         SDL_RenderPresent(sdl);
+
+        if (measurement && !measurement->complete()) {
+            measurement->note_frame(static_cast<std::int64_t>(SDL_GetTicks()));
+        }
 
         SDL_Delay(16);
     }
