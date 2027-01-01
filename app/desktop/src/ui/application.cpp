@@ -361,7 +361,16 @@ int run() {
                 : std::string("aus-event-loop-measurements.jsonl");
         measure_out.open(resolved, std::ios::out | std::ios::trunc);
         if (!measure_out) {
+            // Without a writable output the run would collect no samples yet
+            // still report success; fail loudly so automation cannot mistake
+            // it for a completed experiment.
             std::fprintf(stderr, "Could not open measurement output.\n");
+            renderer.shutdown();
+            SDL_DestroyRenderer(sdl);
+            SDL_DestroyWindow(window);
+            TTF_Quit();
+            SDL_Quit();
+            return 1;
         }
     }
 
