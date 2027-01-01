@@ -110,7 +110,7 @@ bool account_equals(
     const domain::TotpAccount &rhs
 ) {
     return lhs.id == rhs.id && lhs.issuer == rhs.issuer &&
-           lhs.label == rhs.label &&
+           lhs.label == rhs.label && lhs.category == rhs.category &&
            lhs.settings.algorithm == rhs.settings.algorithm &&
            lhs.settings.period_seconds == rhs.settings.period_seconds &&
            lhs.settings.digits == rhs.settings.digits &&
@@ -122,12 +122,14 @@ domain::TotpAccount make_account(
     std::string issuer,
     std::string label,
     domain::TotpSettings settings,
-    std::span<const std::uint8_t> secret
+    std::span<const std::uint8_t> secret,
+    domain::AccountCategory category = domain::kDefaultAccountCategory
 ) {
     domain::TotpAccount account{};
     account.id       = std::move(id);
     account.issuer   = std::move(issuer);
     account.label    = std::move(label);
+    account.category = category;
     account.settings = settings;
     account.secret   = domain::SecureBytes(secret);
     return account;
@@ -274,21 +276,24 @@ void test_vault_codec() {
         "Acme",
         "alice@example.com",
         {domain::TotpAlgorithm::Sha1, 30, 6},
-        byte_span("12345678901234567890")
+        byte_span("12345678901234567890"),
+        domain::AccountCategory::Work
     ));
     original.accounts.push_back(make_account(
         "sha256-account",
         "Issuer \xE2\x98\x95",
         "Caf\xC3\xA9 label",
         {domain::TotpAlgorithm::Sha256, 45, 7},
-        byte_span("secret-two")
+        byte_span("secret-two"),
+        domain::AccountCategory::Finance
     ));
     original.accounts.push_back(make_account(
         "sha512-account",
         "Long issuer",
         "max-secret",
         {domain::TotpAlgorithm::Sha512, 60, 8},
-        max_secret
+        max_secret,
+        domain::AccountCategory::Personal
     ));
 
     auto serialized = app::serialize_vault_data(original);
@@ -345,7 +350,7 @@ void test_vault_codec() {
         std::string_view label;
     };
 
-    const std::array<InvalidPayload, 15> invalid_payloads{{
+    const std::array<InvalidPayload, 16> invalid_payloads{{
         {"", app::VaultErrorCode::SerializationError, "empty payload"},
         {"not json", app::VaultErrorCode::SerializationError, "invalid JSON"},
         {
@@ -413,6 +418,11 @@ void test_vault_codec() {
             app::VaultErrorCode::SerializationError,
             "trailing payload data",
         },
+        {
+            R"({"version":1,"settings":{"auto_lock_seconds":300},"accounts":[{"id":"a","issuer":"i","label":"l","secret":"AQID","algorithm":"SHA1","digits":6,"period":30,"category":"BOGUS"}]})",
+            app::VaultErrorCode::SerializationError,
+            "unsupported category",
+        },
     }};
 
     for (const auto &entry : invalid_payloads) {
@@ -421,6 +431,20 @@ void test_vault_codec() {
         if (!result) {
             expect_error(result.error(), entry.expected, entry.label);
         }
+    }
+
+    // A payload written before categories existed omits the field; it loads
+    // with the default category rather than failing.
+    const std::string_view legacy_payload =
+        R"({"version":1,"settings":{"auto_lock_seconds":300},"accounts":[{"id":"a","issuer":"i","label":"l","secret":"AQID","algorithm":"SHA1","digits":6,"period":30}]})";
+    auto legacy = app::deserialize_vault_data(byte_span(legacy_payload));
+    expect(legacy.has_value(), "legacy payload without category loads");
+    if (legacy) {
+        expect(
+            legacy->accounts.size() == 1 &&
+                legacy->accounts[0].category == domain::kDefaultAccountCategory,
+            "legacy account defaults its category"
+        );
     }
 
     domain::VaultData too_long_setting{};

@@ -133,7 +133,7 @@ bool account_equals(
     const domain::TotpAccount &rhs
 ) {
     return lhs.id == rhs.id && lhs.issuer == rhs.issuer &&
-           lhs.label == rhs.label &&
+           lhs.label == rhs.label && lhs.category == rhs.category &&
            lhs.settings.algorithm == rhs.settings.algorithm &&
            lhs.settings.period_seconds == rhs.settings.period_seconds &&
            lhs.settings.digits == rhs.settings.digits &&
@@ -158,12 +158,14 @@ domain::TotpAccount make_account(
     std::string issuer,
     std::string label,
     domain::TotpSettings settings,
-    std::span<const std::uint8_t> secret
+    std::span<const std::uint8_t> secret,
+    domain::AccountCategory category = domain::kDefaultAccountCategory
 ) {
     domain::TotpAccount account{};
     account.id       = std::move(id);
     account.issuer   = std::move(issuer);
     account.label    = std::move(label);
+    account.category = category;
     account.settings = settings;
     account.secret   = domain::SecureBytes(secret);
     return account;
@@ -180,21 +182,24 @@ domain::VaultData make_source_data() {
         "Acme Corp",
         "alice@example.com",
         {domain::TotpAlgorithm::Sha1, 30, 6},
-        byte_span("foobar")
+        byte_span("foobar"),
+        domain::AccountCategory::Work
     ));
     data.accounts.push_back(make_account(
         "account-sha256",
         "Issuer \xE2\x98\x95",
         "Caf\xC3\xA9 \xE7\x94\xA8\xE6\x88\xB7",
         {domain::TotpAlgorithm::Sha256, 45, 7},
-        byte_span("another-secret-256")
+        byte_span("another-secret-256"),
+        domain::AccountCategory::Finance
     ));
     data.accounts.push_back(make_account(
         "account-sha512",
         "Long period",
         "max-secret@example.com",
         {domain::TotpAlgorithm::Sha512, 60, 8},
-        max_secret
+        max_secret,
+        domain::AccountCategory::Personal
     ));
     return data;
 }

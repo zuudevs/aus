@@ -1,5 +1,6 @@
 #pragma once
 
+#include <aus/desktop/domain/account_category.hpp>
 #include <aus/desktop/domain/secure_bytes.hpp>
 #include <aus/desktop/domain/totp_algorithm.hpp>
 
@@ -11,6 +12,7 @@ struct TotpAccount {
     std::string id;
     std::string issuer;
     std::string label;
+    AccountCategory category{kDefaultAccountCategory};
     TotpSettings settings{};
     SecureBytes secret;
 };
