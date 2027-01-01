@@ -84,3 +84,62 @@ vault.
 - [ ] Release notes mention known issues and any waivers.
 - [ ] Update acceptance matrix statuses and close the release milestone in the
       GitHub Project.
+
+## MVP readiness evidence
+
+Recorded on 2027-01-01 for the desktop MVP candidate `ecd8257` (merged PR #16;
+its tree is identical to the CI-tested PR head `d84f386`). Local runs used
+Windows x64 with Clang 23.1.2, CMake 4.4.4, Ninja 1.13.1, and Python 3.14.5:
+
+- `python tools/version/check.py` — `versions ok: totp=0.1.0 (ABI 1),
+  desktop=0.1.0`.
+- `python -m unittest discover -s tools -t . -p "test_*.py"` — 39 tests passed.
+- `ctest --preset desktop-debug-x64 --output-on-failure` and
+  `ctest --preset desktop-release-x64 --output-on-failure` — 8/8 tests passed
+  in both presets (both builds produced by the `workflow-desktop-*-x64`
+  workflow presets).
+- `format_check` and `tidy` targets passed; `git diff --check` is clean.
+- Debug smoke test: `build/desktop-debug-x64/app/desktop/Aus.exe` launched,
+  stayed running, and produced no console output.
+
+CI evidence (QLT-01): GitHub Actions
+[run 53022379565](https://github.com/zuudevs/aus/actions/runs/53022379565) on
+PR #16 (`d84f386`) passed `ci-gate`, `Desktop (desktop-debug-x64)`,
+`Desktop (desktop-release-x64)`, `Format (clang-format)`, `Tidy (clang-tidy)`,
+and `Tooling and versions (Python)`; TOTP jobs were skipped by the path filter
+because TOTP sources were unchanged. `CI` runs on `pull_request` and
+`workflow_dispatch`, so dispatch `CI` on `main` after this PR merges to record a
+green `ci-gate` on the merged candidate commit.
+
+Packaging evidence (QLT-02): `package.yml` (`package-desktop`) checks that
+`Aus.exe`, `totp.dll`, `SDL3.dll`, `yyjson.dll`, `assets/fonts`, and
+`assets/images/atlas.svg` exist in the release build output, stages `Aus.exe`,
+`*.dll`, and `assets/`, creates `Aus-<version>-windows-x64.zip`, and attaches
+it to the `desktop-v*` release. The first tag run and clean-machine smoke test
+remain pending.
+
+Supply-chain evidence (QLT-03): `git ls-files` lists 179 files and contains no
+`*.wasm`, `*.exe`, `*.dll`, `*.lib`, `*.pdb`, `*.zip`, generated `version.js`
+or `version.hpp`, generated token outputs, or build outputs; `.gitignore` and
+`libs/totp/bindings/js/.gitignore` ignore those generated paths. `vcpkg.json`
+declares the five desktop dependencies (`libsodium`, `sdl3`, `sdl3-image`,
+`sdl3-ttf`, `yyjson`) with no ad hoc downloads, and CI/packaging pin the vcpkg
+registry snapshot to release tag `2026.10.16` in
+`.github/actions/setup-toolchains/action.yml`. Port versions are not pinned by
+an individual `builtin-baseline` in `vcpkg.json`; record a follow-up if per-port
+manifest pinning is required.
+
+Security review (QLT-05): log output is limited to SDL startup failures and a
+generic vault-path message (no secrets, passwords, codes, or account fields);
+there is no crash-report uploader; `SDL_SetClipboardText` is called only in
+`application.cpp` through the injected clipboard callback; vault and backup
+writes go through `FileVaultStore::write_atomic` (`<path>.tmp` +
+`MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`, temp file
+removed on failure), and the temporary file holds only encrypted container
+bytes. Tests cover clipboard callback behavior, masked-secret drawing,
+plaintext-absence scans of backup bytes, and fault-injected atomic-write
+failures. Manual runtime log review is covered by the walkthrough above.
+
+Performance (QLT-06): no performance claim is made in README, docs, PRs, or
+release notes; [performance.md](../performance.md) states that no baseline or
+speedup is claimed yet.
