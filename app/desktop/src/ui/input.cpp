@@ -123,7 +123,13 @@ void InputRouter::on_pointer_move(const InputEvent &event) {
 void InputRouter::on_pointer_down(const InputEvent &event) {
     Widget *hit = hit_test(root_, event.position);
     if (hit == nullptr) {
-        focus_widget_ = nullptr;
+        // Clicking empty space drops focus; announce it so owners can clean
+        // up focus-scoped state (an unannounced drop would leave a tracked
+        // IME draft behind).
+        if (focus_widget_ != nullptr) {
+            focus_widget_ = nullptr;
+            commands_.emit(make_action(UiActionKind::FocusChanged, kNoWidget));
+        }
         return;
     }
     const InteractionFlags flags = hit->interaction_flags();
@@ -131,10 +137,17 @@ void InputRouter::on_pointer_down(const InputEvent &event) {
         focus_widget_ = hit;
         commands_.emit(make_action(UiActionKind::FocusChanged, hit->id()));
     }
-    if (flags.has(InteractionFlag::Pressable)) {
+    // Pressable widgets capture for click / press feedback; Draggable widgets
+    // (text fields) capture so pointer moves keep reaching them for caret
+    // placement and drag selection. The Pressed action carries the pointer
+    // position either way.
+    if (flags.has(InteractionFlag::Pressable) ||
+        flags.has(InteractionFlag::Draggable)) {
         capture_widget_ = hit;
         dragging_       = false;
-        commands_.emit(make_action(UiActionKind::Pressed, hit->id()));
+        UiAction action = make_action(UiActionKind::Pressed, hit->id());
+        action.position = event.position;
+        commands_.emit(action);
     }
 }
 
@@ -144,7 +157,10 @@ void InputRouter::on_pointer_up(const InputEvent &event) {
     }
     const bool was_dragging = dragging_;
     Widget *hit             = hit_test(root_, event.position);
-    if (hit == capture_widget_ && !was_dragging) {
+    // Only pressable widgets activate on a plain click; draggable-but-not-
+    // pressable widgets (text fields) never emit Activated.
+    if (hit == capture_widget_ && !was_dragging &&
+        capture_widget_->interaction_flags().has(InteractionFlag::Pressable)) {
         commands_.emit(
             make_action(UiActionKind::Activated, capture_widget_->id())
         );
@@ -156,7 +172,11 @@ void InputRouter::on_pointer_up(const InputEvent &event) {
 
 void InputRouter::on_key(const InputEvent &event) {
     if (event.kind == InputEvent::Kind::KeyDown && event.key == KeyCode::Tab) {
-        move_focus(event.shift ? -1 : 1);
+        // Focus follows the initial press only; auto-repeat would race through
+        // every focusable widget.
+        if (!event.repeat) {
+            move_focus(event.shift ? -1 : 1);
+        }
         return;
     }
     if (focus_widget_ == nullptr || !focus_widget_->enabled()) {
@@ -168,15 +188,19 @@ void InputRouter::on_key(const InputEvent &event) {
                         : UiActionKind::KeyReleased;
     action.widget = focus_widget_->id();
     action.key    = event.key;
+    action.shift  = event.shift;
+    action.ctrl   = event.ctrl;
+    action.alt    = event.alt;
+    action.repeat = event.repeat;
     commands_.emit(action);
 }
 
-void InputRouter::on_text(const InputEvent &event) {
+void InputRouter::on_text(const InputEvent &event, UiActionKind action_kind) {
     if (focus_widget_ == nullptr || !focus_widget_->enabled()) {
         return;
     }
     UiAction action{};
-    action.kind   = UiActionKind::TextInput;
+    action.kind   = action_kind;
     action.widget = focus_widget_->id();
     action.text   = event.text;
     commands_.emit(action);
@@ -225,10 +249,15 @@ void InputRouter::handle(const InputEvent &event) {
         dragging_       = false;
         break;
     case InputEvent::Kind::KeyDown:
-    case InputEvent::Kind::KeyUp:     on_key(event); break;
-    case InputEvent::Kind::TextInput: on_text(event); break;
+    case InputEvent::Kind::KeyUp:   on_key(event); break;
+    case InputEvent::Kind::TextInput:
+        on_text(event, UiActionKind::TextInput);
+        break;
+    case InputEvent::Kind::TextEditing:
+        on_text(event, UiActionKind::TextEditing);
+        break;
     case InputEvent::Kind::Scroll:
-    case InputEvent::Kind::Tick:      break;
+    case InputEvent::Kind::Tick:   break;
     }
     refresh_states();
 }

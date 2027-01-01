@@ -12,6 +12,8 @@ namespace aus::desktop::ui {
 
 /// Platform-independent key codes. The platform adapter (SDL) maps native
 /// scancodes onto these; the router only ever sees these values.
+///
+/// New codes are appended so existing values never shift.
 enum class KeyCode : std::uint8_t {
     Unknown = 0,
     Tab,
@@ -23,6 +25,16 @@ enum class KeyCode : std::uint8_t {
     Up,
     Down,
     Space,
+    // Text-editing navigation and deletion keys.
+    Delete,
+    Home,
+    End,
+    // Letters bound to keyboard shortcuts (Ctrl+A/C/V/X). Only these letters
+    // are mapped to key codes; every other character arrives as TextInput.
+    A,
+    C,
+    V,
+    X,
 };
 
 /// A raw input event before routing. Positions are in UI coordinates; `text`
@@ -36,6 +48,10 @@ struct InputEvent {
         KeyDown,
         KeyUp,
         TextInput,
+        /// In-progress IME composition text; the committed text still arrives
+        /// as TextInput. Routed like TextInput, tagged separately so the owner
+        /// can replace the previous composition instead of appending.
+        TextEditing,
         Scroll,
         Tick,
     };
@@ -44,7 +60,12 @@ struct InputEvent {
     Vec2 position{};
     KeyCode key = KeyCode::Unknown;
     std::string_view text;
+    // Modifier state for key events; `repeat` marks an OS auto-repeat of a
+    // held key.
     bool shift        = false;
+    bool ctrl         = false;
+    bool alt          = false;
+    bool repeat       = false;
     double delta_time = 0.0;
     /// Wheel delta in notches; positive scrolls up / toward earlier content.
     double scroll_y   = 0.0;
@@ -60,15 +81,21 @@ enum class UiActionKind : std::uint8_t {
     KeyPressed,
     KeyReleased,
     TextInput,
+    /// In-progress IME composition text; see `InputEvent::Kind::TextEditing`.
+    TextEditing,
 };
 
 /// An action emitted by the `InputRouter` in response to an input event.
 struct UiAction {
     UiActionKind kind = UiActionKind::Activated;
     WidgetId widget   = kNoWidget;
-    std::string_view text;          // TextInput
+    std::string_view text;          // TextInput / TextEditing
     KeyCode key = KeyCode::Unknown; // Key events
-    Vec2 position{};                // Dragged
+    Vec2 position{};                // Pressed / Dragged
+    bool shift  = false;            // Key events
+    bool ctrl   = false;
+    bool alt    = false;
+    bool repeat = false;
 };
 
 /// A bounded, allocation-free queue of `UiAction`s. Emits are dropped once
@@ -161,7 +188,7 @@ private:
     void on_pointer_down(const InputEvent &event);
     void on_pointer_up(const InputEvent &event);
     void on_key(const InputEvent &event);
-    void on_text(const InputEvent &event);
+    void on_text(const InputEvent &event, UiActionKind action_kind);
     void move_focus(int direction);
     void refresh_states();
 

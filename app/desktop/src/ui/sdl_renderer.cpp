@@ -149,6 +149,22 @@ bool SdlRenderer::load_atlas() {
     return true;
 }
 
+float SdlRenderer::measure_text(
+    vars::TextStyleId style,
+    std::string_view text
+) {
+    TTF_Font *font = font_for(style);
+    if (font == nullptr || text.empty()) {
+        return 0.0F;
+    }
+    int width  = 0;
+    int height = 0;
+    if (!TTF_GetStringSize(font, text.data(), text.size(), &width, &height)) {
+        return 0.0F;
+    }
+    return static_cast<float>(width);
+}
+
 TTF_Font *SdlRenderer::font_for(vars::TextStyleId style) {
     const std::size_t index = static_cast<std::size_t>(style);
     if (index >= fonts_.size()) {

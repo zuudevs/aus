@@ -641,6 +641,207 @@ void test_input_keyboard_and_text() {
     expect_eq(std::string_view("hi"), action.text, "text carried");
 }
 
+void test_input_modifiers_and_composition() {
+    ui::ScreenArena arena(8192);
+    ui::InteractiveWidget *field =
+        make_button(arena, 21, {0, 0, 200, 32}, ui::InteractionFlag::Focusable);
+    expect(field != nullptr, "modifier field allocated");
+    if (field == nullptr) {
+        return;
+    }
+
+    ui::InputRouter router(field);
+    router.focus_next();
+    router.commands().clear();
+
+    // Key actions carry the modifier and repeat state of the event.
+    router.handle(
+        {.kind   = ui::InputEvent::Kind::KeyDown,
+         .key    = ui::KeyCode::Left,
+         .shift  = true,
+         .ctrl   = true,
+         .alt    = true,
+         .repeat = true}
+    );
+    ui::UiAction action{};
+    expect(router.commands().pop(action), "key action popped");
+    expect_eq(ui::UiActionKind::KeyPressed, action.kind, "KeyPressed emitted");
+    expect_eq(ui::KeyCode::Left, action.key, "key code carried");
+    expect(action.shift, "shift forwarded");
+    expect(action.ctrl, "ctrl forwarded");
+    expect(action.alt, "alt forwarded");
+    expect(action.repeat, "repeat forwarded");
+
+    // Text editing events are routed to the focused widget like text input.
+    router.handle(
+        {.kind = ui::InputEvent::Kind::TextEditing, .text = "\xE3\x81\x8B"}
+    );
+    expect(router.commands().pop(action), "editing action popped");
+    expect_eq(
+        ui::UiActionKind::TextEditing,
+        action.kind,
+        "TextEditing emitted"
+    );
+    expect_eq(
+        std::string_view("\xE3\x81\x8B"),
+        action.text,
+        "composition text carried"
+    );
+}
+
+void test_input_tab_repeat_ignored() {
+    ui::ScreenArena arena(8192);
+    ui::Container *root          = arena.make<ui::Container>();
+    ui::InteractiveWidget *first = make_button(
+        arena,
+        1,
+        {0, 0, 100, 40},
+        ui::InteractionFlag::Focusable | ui::InteractionFlag::Pressable
+    );
+    ui::InteractiveWidget *second = make_button(
+        arena,
+        2,
+        {0, 40, 100, 40},
+        ui::InteractionFlag::Focusable | ui::InteractionFlag::Pressable
+    );
+    expect(
+        root != nullptr && first != nullptr && second != nullptr,
+        "tab repeat widgets allocated"
+    );
+    if (root == nullptr || first == nullptr || second == nullptr) {
+        return;
+    }
+    root->add_child(first);
+    root->add_child(second);
+
+    ui::InputRouter router(root);
+    router.focus_next();
+    expect_eq(1u, router.focused(), "first widget focused");
+
+    // Auto-repeat must not race through the focusable widgets.
+    router.handle(
+        {.kind   = ui::InputEvent::Kind::KeyDown,
+         .key    = ui::KeyCode::Tab,
+         .repeat = true}
+    );
+    expect_eq(1u, router.focused(), "Tab repeat does not move focus");
+
+    router.handle(
+        {.kind = ui::InputEvent::Kind::KeyDown, .key = ui::KeyCode::Tab}
+    );
+    expect_eq(2u, router.focused(), "Tab press moves focus");
+}
+
+void test_input_draggable_capture() {
+    ui::ScreenArena arena(8192);
+    // Text-field-like: focusable and draggable, but not pressable.
+    ui::InteractiveWidget *field = make_button(
+        arena,
+        40,
+        {0, 0, 200, 40},
+        ui::InteractionFlag::Focusable | ui::InteractionFlag::Draggable
+    );
+    expect(field != nullptr, "draggable field allocated");
+    if (field == nullptr) {
+        return;
+    }
+
+    ui::InputRouter router(field);
+    router.handle(
+        {.kind = ui::InputEvent::Kind::PointerDown, .position = {30, 20}}
+    );
+    expect_eq(40u, router.focused(), "pointer focuses the field");
+    expect_eq(40u, router.captured(), "pointer captures the field");
+
+    bool saw_pressed = false;
+    ui::UiAction action{};
+    while (router.commands().pop(action)) {
+        if (action.kind == ui::UiActionKind::Pressed) {
+            saw_pressed = true;
+            expect_eq(30.0F, action.position.x, "Pressed carries position");
+        }
+    }
+    expect(saw_pressed, "Pressed emitted for draggable field");
+
+    // Moves while captured keep reaching the widget for drag selection.
+    router.handle(
+        {.kind = ui::InputEvent::Kind::PointerMove, .position = {90, 20}}
+    );
+    expect_eq(ui::VisualState::Dragging, field->state(), "dragging state");
+    expect(router.commands().pop(action), "drag action popped");
+    expect_eq(ui::UiActionKind::Dragged, action.kind, "Dragged emitted");
+    expect_eq(90.0F, action.position.x, "Dragged carries position");
+
+    // Releasing after a drag does not activate the field.
+    router.handle(
+        {.kind = ui::InputEvent::Kind::PointerUp, .position = {90, 20}}
+    );
+    bool saw_activated = false;
+    while (router.commands().pop(action)) {
+        if (action.kind == ui::UiActionKind::Activated) {
+            saw_activated = true;
+        }
+    }
+    expect(!saw_activated, "no Activated after drag on field");
+    expect_eq(ui::kNoWidget, router.captured(), "capture cleared after drag");
+
+    // A plain click on the field also never activates it.
+    router.handle(
+        {.kind = ui::InputEvent::Kind::PointerDown, .position = {30, 20}}
+    );
+    router.handle(
+        {.kind = ui::InputEvent::Kind::PointerUp, .position = {30, 20}}
+    );
+    saw_activated = false;
+    while (router.commands().pop(action)) {
+        if (action.kind == ui::UiActionKind::Activated) {
+            saw_activated = true;
+        }
+    }
+    expect(!saw_activated, "click does not activate draggable field");
+}
+
+void test_input_focus_cleared_on_empty_click() {
+    ui::ScreenArena arena(8192);
+    ui::InteractiveWidget *field =
+        make_button(arena, 50, {0, 0, 100, 40}, ui::InteractionFlag::Focusable);
+    expect(field != nullptr, "focus-drop field allocated");
+    if (field == nullptr) {
+        return;
+    }
+
+    ui::InputRouter router(field);
+    router.focus_next();
+    expect_eq(50u, router.focused(), "field focused");
+    router.commands().clear();
+
+    // Clicking empty space drops focus and announces it, so owners can clean
+    // up focus-scoped state.
+    router.handle(
+        {.kind = ui::InputEvent::Kind::PointerDown, .position = {500, 500}}
+    );
+    expect_eq(ui::kNoWidget, router.focused(), "focus cleared on empty click");
+    bool saw_focus_change = false;
+    ui::UiAction action{};
+    while (router.commands().pop(action)) {
+        if (action.kind == ui::UiActionKind::FocusChanged) {
+            saw_focus_change = true;
+            expect_eq(
+                ui::kNoWidget,
+                action.widget,
+                "FocusChanged carries no widget"
+            );
+        }
+    }
+    expect(saw_focus_change, "FocusChanged emitted when focus is cleared");
+
+    // Clicking empty space again with no focus emits nothing.
+    router.handle(
+        {.kind = ui::InputEvent::Kind::PointerDown, .position = {500, 500}}
+    );
+    expect(router.commands().empty(), "no action when focus already cleared");
+}
+
 void test_input_disabled_state() {
     ui::ScreenArena arena(8192);
     ui::InteractiveWidget *button = make_button(
@@ -1013,6 +1214,10 @@ int main() {
         test_input_drag();
         test_input_focus_and_tab();
         test_input_keyboard_and_text();
+        test_input_modifiers_and_composition();
+        test_input_tab_repeat_ignored();
+        test_input_draggable_capture();
+        test_input_focus_cleared_on_empty_click();
         test_input_disabled_state();
         test_text_cache();
         test_horizontal_container_layout();

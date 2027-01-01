@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -45,13 +46,33 @@ KeyCode map_scancode(SDL_Scancode scancode) {
     case SDL_SCANCODE_RETURN2:
     case SDL_SCANCODE_KP_ENTER:  return KeyCode::Enter;
     case SDL_SCANCODE_BACKSPACE: return KeyCode::Backspace;
+    case SDL_SCANCODE_DELETE:    return KeyCode::Delete;
+    case SDL_SCANCODE_HOME:      return KeyCode::Home;
+    case SDL_SCANCODE_END:       return KeyCode::End;
     case SDL_SCANCODE_LEFT:      return KeyCode::Left;
     case SDL_SCANCODE_RIGHT:     return KeyCode::Right;
     case SDL_SCANCODE_UP:        return KeyCode::Up;
     case SDL_SCANCODE_DOWN:      return KeyCode::Down;
     case SDL_SCANCODE_SPACE:     return KeyCode::Space;
-    default:                     return KeyCode::Unknown;
+    // Letters bound to keyboard shortcuts (Ctrl+A/C/V/X); other characters
+    // reach the app as text input events.
+    case SDL_SCANCODE_A: return KeyCode::A;
+    case SDL_SCANCODE_C: return KeyCode::C;
+    case SDL_SCANCODE_V: return KeyCode::V;
+    case SDL_SCANCODE_X: return KeyCode::X;
+    default:             return KeyCode::Unknown;
     }
+}
+
+/// Fills the modifier and repeat state of a key event from an SDL key event.
+void fill_key_modifiers(
+    aus::desktop::ui::InputEvent &input,
+    const SDL_KeyboardEvent &key
+) {
+    input.shift  = (key.mod & SDL_KMOD_SHIFT) != 0;
+    input.ctrl   = (key.mod & SDL_KMOD_CTRL) != 0;
+    input.alt    = (key.mod & SDL_KMOD_ALT) != 0;
+    input.repeat = key.repeat != 0;
 }
 
 /// One backup file-dialog filter. SDL requires the filter array to stay valid
@@ -172,7 +193,7 @@ int run() {
     application::VaultService vault(store);
     AppModel model(vault, ThemeMode::Light, {}, {}, [](std::string_view text) {
         const std::string owned(text);
-        SDL_SetClipboardText(owned.c_str());
+        return SDL_SetClipboardText(owned.c_str());
     });
 
     // Bridge the model's backup flows to SDL's native file dialogs. The
@@ -220,6 +241,24 @@ int run() {
         return 1;
     }
 
+    // Paste reads the system clipboard; SDL hands back an owned UTF-8 string
+    // that must be freed with SDL_free.
+    model.set_clipboard_reader([]() -> std::optional<std::string> {
+        char *text = SDL_GetClipboardText();
+        if (text == nullptr) {
+            return std::nullopt;
+        }
+        std::string result(text);
+        SDL_free(text);
+        return result;
+    });
+    // Caret and selection geometry need the renderer's font metrics.
+    model.set_text_measurer(
+        [&renderer](vars::TextStyleId style, std::string_view text) {
+            return renderer.measure_text(style, text);
+        }
+    );
+
     FrameArena frame_arena(kFrameArenaBytes);
     DrawBatcher batcher(&frame_arena);
 
@@ -259,13 +298,10 @@ int run() {
                 break;
             }
             case SDL_EVENT_KEY_DOWN: {
-                if (event.key.repeat) {
-                    break;
-                }
                 InputEvent input{};
-                input.kind  = InputEvent::Kind::KeyDown;
-                input.key   = map_scancode(event.key.scancode);
-                input.shift = (event.key.mod & SDL_KMOD_SHIFT) != 0;
+                input.kind = InputEvent::Kind::KeyDown;
+                input.key  = map_scancode(event.key.scancode);
+                fill_key_modifiers(input, event.key);
                 model.handle_event(input);
                 break;
             }
@@ -273,6 +309,7 @@ int run() {
                 InputEvent input{};
                 input.kind = InputEvent::Kind::KeyUp;
                 input.key  = map_scancode(event.key.scancode);
+                fill_key_modifiers(input, event.key);
                 model.handle_event(input);
                 break;
             }
@@ -280,6 +317,13 @@ int run() {
                 InputEvent input{};
                 input.kind = InputEvent::Kind::TextInput;
                 input.text = event.text.text;
+                model.handle_event(input);
+                break;
+            }
+            case SDL_EVENT_TEXT_EDITING: {
+                InputEvent input{};
+                input.kind = InputEvent::Kind::TextEditing;
+                input.text = event.edit.text;
                 model.handle_event(input);
                 break;
             }

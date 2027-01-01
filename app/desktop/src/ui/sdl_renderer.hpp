@@ -38,6 +38,12 @@ public:
     /// directory). Returns false when a required resource cannot be loaded.
     bool init(SDL_Renderer *renderer, const std::string &asset_base);
 
+    /// Width in pixels `text` would occupy in the font resolved for `style`;
+    /// 0 when the font is unavailable or `text` is empty. Used by the app to
+    /// position the text caret and selection highlight.
+    [[nodiscard]] float
+    measure_text(vars::TextStyleId style, std::string_view text);
+
     /// Releases SDL resources. Safe to call more than once.
     void shutdown();
 
