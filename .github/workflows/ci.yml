@@ -55,6 +55,7 @@ jobs:
               - '.github/actions/setup-toolchains/**'
             python:
               - 'tools/**'
+              - 'contracts/**'
               - 'libs/totp/VERSION'
               - 'libs/totp/ABI_VERSION'
               - 'libs/totp/bindings/js/package.json'
