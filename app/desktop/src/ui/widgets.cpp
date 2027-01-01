@@ -371,7 +371,13 @@ void TextField::delete_word_forward() {
 
 void TextField::move_caret(int direction, bool extend, bool word) {
     std::size_t target;
-    if (word) {
+    if (anchor_ != caret_ && !extend) {
+        // With a selection, a plain arrow move collapses it to the edge the
+        // move points at; extending moves the caret from its current end
+        // (shrinking the selection when moving toward the anchor).
+        const std::pair<std::size_t, std::size_t> range = selection_range();
+        target = direction < 0 ? range.first : range.second;
+    } else if (word) {
         target = direction < 0 ? previous_word(text(), caret_)
                                : next_word(text(), caret_);
     } else if (direction < 0) {

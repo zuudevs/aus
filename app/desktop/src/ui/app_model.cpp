@@ -557,8 +557,23 @@ void AppModel::process_action(const UiAction &action) {
         // ends the composition without committing.
         erase_composition(field);
         if (!action.text.empty()) {
+            // Track the bytes actually inserted: near capacity insert_text
+            // may truncate the draft (or insert none of it), and the next
+            // update or commit erases exactly this range — never existing
+            // text. The insertion starts where the replaced selection ended.
+            const std::size_t insert_at = field->has_selection()
+                                              ? field->selection_range().first
+                                              : field->caret();
             field->insert_text(action.text);
-            composing_.assign(action.text);
+            if (field->has_selection()) {
+                // A selection survives only when every character was
+                // filtered, so there is no draft to track.
+                composing_.clear();
+            } else {
+                composing_.assign(
+                    field->text().substr(insert_at, field->caret() - insert_at)
+                );
+            }
             composing_field_ = action.widget;
         }
         after_field_edit(field);

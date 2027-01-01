@@ -659,6 +659,24 @@ void test_text_field_selection() {
     expect_eq(0u, field.caret(), "shift+home collapses to start");
     expect(!field.has_selection(), "no selection at the start");
 
+    // A plain arrow move collapses an existing selection to the moved edge.
+    field.clear();
+    field.insert_text("abcdef");
+    field.select_all();
+    field.move_caret(-1, false);
+    expect_eq(0u, field.caret(), "left collapses to the selection start");
+    expect(!field.has_selection(), "collapse removes the selection");
+    field.select_all();
+    field.move_caret(1, false);
+    expect_eq(6u, field.caret(), "right collapses to the selection end");
+    expect(!field.has_selection(), "collapse removes the selection");
+
+    // Shift+arrow moves the caret from its end, shrinking the selection.
+    field.select_all();
+    field.move_caret(-1, true);
+    expect_eq(5u, field.caret(), "shift+left shrinks from the end");
+    expect_eq(0u, field.anchor(), "anchor unchanged while extending");
+
     // Word movement and deletion.
     field.clear();
     field.insert_text("alpha beta gamma");
@@ -938,6 +956,22 @@ void test_appmodel_text_selection_routing() {
     );
     expect_eq(1u, model.result_count(), "search refreshed after replace");
 
+    // With a selection, a plain arrow move collapses it to the moved edge.
+    model.search_field()->select_all();
+    send_key(model, ui::KeyCode::Left);
+    expect_eq(
+        0u,
+        model.search_field()->caret(),
+        "Left collapses the selection to the start"
+    );
+    model.search_field()->select_all();
+    send_key(model, ui::KeyCode::Right);
+    expect_eq(
+        3u,
+        model.search_field()->caret(),
+        "Right collapses the selection to the end"
+    );
+
     // Backspace with a selection removes the selection.
     model.search_field()->set_selection(0, 1);
     send_key(model, ui::KeyCode::Backspace);
@@ -1102,6 +1136,28 @@ void test_appmodel_text_composition() {
         std::string_view("\xE3\x81\x8B\xE3\x82\x93"),
         model.search_field()->text(),
         "second composition cleaned up"
+    );
+
+    // Near capacity, a composition draft only erases the bytes actually
+    // inserted, never existing text.
+    const std::string almost_full(ui::TextField::kMaxChars - 1, 'x');
+    replace_text(model.search_field(), almost_full);
+    send_text_editing(model, "yz"); // only one byte fits
+    expect_eq(
+        ui::TextField::kMaxChars,
+        model.search_field()->length(),
+        "draft fills the remaining room"
+    );
+    send_text_editing(model, ""); // cancel
+    expect_eq(
+        ui::TextField::kMaxChars - 1,
+        model.search_field()->length(),
+        "cancel erases only the inserted byte"
+    );
+    expect_eq(
+        almost_full,
+        std::string(model.search_field()->text()),
+        "existing text intact after cancelled draft"
     );
 }
 
