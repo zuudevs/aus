@@ -18,6 +18,11 @@ enum class ThemeMode : std::uint8_t {
 /// palette ids, so switching `ThemeMode` re-skins the whole UI. The token set
 /// is the Material-3-style palette in `design/tokens/colors.yaml`, chosen for
 /// WCAG AA contrast; `contrast_ratio` below lets tests audit it.
+///
+/// The role set mirrors what the desktop prototype paints: surface container
+/// steps for cards / chips / search fields, `outline_variant` for hairline
+/// borders, the secondary container for "Copied" badges, the error container
+/// for destructive hover states, and the inverse surface for modal scrims.
 struct Theme {
     Color background{};
     Color on_background{};
@@ -25,14 +30,23 @@ struct Theme {
     Color on_surface{};
     Color surface_container{};
     Color surface_container_high{};
+    Color surface_container_low{};
+    Color surface_container_lowest{};
     Color primary{};
     Color on_primary{};
     Color primary_container{};
     Color on_primary_container{};
+    Color secondary_container{};
+    Color on_secondary_container{};
     Color error{};
     Color on_error{};
+    Color error_container{};
+    Color on_error_container{};
     Color outline{};
+    Color outline_variant{};
     Color on_surface_variant{};
+    Color inverse_surface{};
+    Color inverse_on_surface{};
 };
 
 /// Builds the semantic theme for `mode` from the generated palette.

@@ -289,6 +289,18 @@ void test_theme_colors() {
         "light on-primary is white"
     );
 
+    // Prototype parity roles resolve to their generated palette values.
+    expect_eq(
+        (ui::Color{197, 230, 225, 255}),
+        light.secondary_container,
+        "light secondary-container is #C5E6E1"
+    );
+    expect_eq(
+        (ui::Color{189, 201, 198, 255}),
+        light.outline_variant,
+        "light outline-variant is #BDC9C6"
+    );
+
     const ui::Theme dark = ui::theme_for(ui::ThemeMode::Dark);
     expect_eq(
         (ui::Color{16, 20, 20, 255}),
@@ -299,6 +311,11 @@ void test_theme_colors() {
         (ui::Color{128, 213, 203, 255}),
         dark.primary,
         "dark primary is #80D5CB"
+    );
+    expect_eq(
+        (ui::Color{11, 15, 14, 255}),
+        dark.surface_container_lowest,
+        "dark surface-container-lowest is #0B0F0E"
     );
 
     // Light and dark differ.
@@ -391,6 +408,43 @@ void test_theme_contrast() {
             "pressed / hovered button"
         );
         expect_text_aa(theme.on_error, theme.error, "danger button");
+        // Prototype parity roles: badges, destructive hover, chips, search
+        // field, cards and the modal scrim.
+        expect_text_aa(
+            theme.on_secondary_container,
+            theme.secondary_container,
+            "copied badge"
+        );
+        expect_text_aa(
+            theme.on_error_container,
+            theme.error_container,
+            "destructive hover"
+        );
+        expect_text_aa(
+            theme.on_surface_variant,
+            theme.surface_container_low,
+            "filter chip label"
+        );
+        expect_text_aa(
+            theme.on_surface_variant,
+            theme.surface_container_lowest,
+            "search field hint"
+        );
+        expect_text_aa(
+            theme.on_surface,
+            theme.surface_container_lowest,
+            "card title on card"
+        );
+        expect_text_aa(
+            theme.on_surface,
+            theme.surface_container_low,
+            "row text on hover"
+        );
+        expect_text_aa(
+            theme.inverse_on_surface,
+            theme.inverse_surface,
+            "scrim / snackbar text"
+        );
         // Non-text focus ring (primary) against the surfaces it can overlay.
         expect_indicator_aa(
             theme.primary,
