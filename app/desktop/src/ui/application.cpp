@@ -503,7 +503,8 @@ int run() {
     // loop waits for events.
     render_frame(0.0);
 
-    Uint64 last_ticks = SDL_GetTicks();
+    Uint64 last_ticks             = SDL_GetTicks();
+    bool measurement_write_failed = false;
     while (running) {
         const std::int64_t timeout_ms = scheduler.next_timeout_ms();
         SDL_Event event{};
@@ -539,6 +540,13 @@ int run() {
         if (measurement && measurement->tick(static_cast<std::int64_t>(now))) {
             measurement->write(measure_out);
             measure_out.close();
+            if (!measure_out) {
+                // The destination became unwritable after open (disk full,
+                // network error); the samples are incomplete, so the run must
+                // not report success.
+                std::fprintf(stderr, "Failed to write measurement output.\n");
+                measurement_write_failed = true;
+            }
             running = false;
         }
 
@@ -563,7 +571,7 @@ int run() {
     SDL_DestroyWindow(window);
     TTF_Quit();
     SDL_Quit();
-    return 0;
+    return measurement_write_failed ? 1 : 0;
 }
 
 } // namespace aus::desktop::ui
