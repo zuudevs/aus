@@ -1113,6 +1113,28 @@ void test_appmodel_clipboard_editing() {
         model.secret_field()->text(),
         "masked paste allowed"
     );
+
+    // Pasting during an active composition ends it: the draft is erased at
+    // its recorded position, and a late commit inserts once instead of
+    // duplicating the draft.
+    model.cancel_form();
+    model.router()->focus(ui::AppModel::kSearchId);
+    replace_text(model.search_field(), "ABCDE");
+    send_text_editing(model, "\xE3\x81\x8B");  // "ka" draft lands at the end
+    model.search_field()->set_selection(2, 2); // caret moves before the draft
+    paste_source = "XYZ";
+    send_key(model, ui::KeyCode::V, false, true);
+    expect_eq(
+        std::string_view("ABCDEXYZ"),
+        model.search_field()->text(),
+        "paste ends the composition and erases the draft"
+    );
+    send_text(model, "\xE3\x81\x8B"); // the late IME commit
+    expect_eq(
+        std::string_view("ABCDEXYZ\xE3\x81\x8B"),
+        model.search_field()->text(),
+        "late commit inserts once"
+    );
 }
 
 void test_appmodel_clipboard_write_failure() {

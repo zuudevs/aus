@@ -656,6 +656,10 @@ bool AppModel::handle_field_key(const UiAction &action) {
     }
     switch (action.key) {
     case KeyCode::Backspace:
+        // A non-IME edit ends an active composition: the draft is erased at
+        // its recorded position when intact, so a late commit cannot
+        // duplicate or corrupt it.
+        erase_composition(field);
         if (action.ctrl) {
             field->delete_word_backwards();
         } else {
@@ -664,6 +668,7 @@ bool AppModel::handle_field_key(const UiAction &action) {
         after_field_edit(field);
         return true;
     case KeyCode::Delete:
+        erase_composition(field);
         if (action.ctrl) {
             field->delete_word_forward();
         } else {
@@ -750,6 +755,9 @@ void AppModel::copy_field_selection(TextField *field, bool cut) {
         return;
     }
     if (cut) {
+        // A cut is a non-IME edit: end an active composition first so the
+        // deletion can never shift a tracked draft range.
+        erase_composition(field);
         field->delete_selection();
         after_field_edit(field);
     }
@@ -769,6 +777,10 @@ void AppModel::paste_into_field(TextField *field) {
         set_feedback("Clipboard is unavailable.", true);
         return;
     }
+    // Paste is a non-IME edit: end an active composition first so the paste
+    // can never shift a tracked draft range (a late commit would then
+    // duplicate it).
+    erase_composition(field);
     // Paste works on masked fields too; insert_text filters control
     // characters, so clipboard content can never break the single line.
     field->insert_text(*text);
