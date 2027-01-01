@@ -232,14 +232,29 @@ int run() {
     std::filesystem::path vault_path =
         std::filesystem::path(vault_directory) / "vault.aus";
     if (measuring) {
-        std::error_code ignored;
+        std::error_code ec;
         const std::filesystem::path temp_dir =
-            std::filesystem::temp_directory_path(ignored);
+            std::filesystem::temp_directory_path(ec);
+        if (ec || temp_dir.empty()) {
+            // Without a temp directory the vault path would fall back to the
+            // working directory, where removing or opening this file could hit
+            // something unrelated; abort instead.
+            std::fprintf(
+                stderr,
+                "Measurement mode could not resolve a temporary directory.\n"
+            );
+            SDL_DestroyRenderer(sdl);
+            SDL_DestroyWindow(window);
+            TTF_Quit();
+            SDL_Quit();
+            return 1;
+        }
         // An isolated, per-process path: concurrent measurement runs never
         // share or remove each other's vault, and the stale file removed here
         // (if any) belongs to this process, not to another run.
         vault_path = temp_dir / ("aus-event-loop-measure-" +
                                  std::to_string(current_process_id()) + ".aus");
+        std::error_code ignored;
         std::filesystem::remove(vault_path, ignored);
     }
 
