@@ -333,6 +333,7 @@
         "statistics": {
           "type": "object",
           "minProperties": 1,
+          "description": "Statistics computed from the raw samples: median (middle value or mean of the two middle values), mean, min, max, p95/p99 (linear interpolation between closest ranks), and stdev (sample standard deviation with n-1 denominator, 0 for one sample).",
           "additionalProperties": false,
           "properties": {
             "median": {

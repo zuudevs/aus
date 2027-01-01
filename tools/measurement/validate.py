@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -48,15 +49,100 @@ def load_json(path: Path) -> Any:
     )
 
 
+_MAX_SAFE_INTEGER = (1 << 53) - 1
+
+
+def _canonical_number(value: int | float) -> str:
+    """Serialize a JSON number like ECMAScript Number::toString (RFC 8785)."""
+    if isinstance(value, bool):
+        raise ValueError(f"boolean {value!r} is not a JSON number")
+    if isinstance(value, int):
+        if abs(value) > _MAX_SAFE_INTEGER:
+            raise ValueError(
+                f"integer {value} is outside the IEEE-754 safe integer range"
+            )
+        if value == 0:
+            return "0"
+        number = float(value)
+    else:
+        number = value
+    if not math.isfinite(number):
+        raise ValueError(f"non-finite number {number!r} is not allowed")
+    if number == 0:
+        return "0"
+
+    negative = number < 0
+    text = repr(abs(number))
+    if "e" in text:
+        mantissa, exponent_text = text.split("e")
+        exponent = int(exponent_text)
+    else:
+        mantissa = text
+        exponent = 0
+    if "." in mantissa:
+        integer_part, fraction_part = mantissa.split(".")
+    else:
+        integer_part, fraction_part = mantissa, ""
+    raw_digits = integer_part + fraction_part
+    point = len(integer_part) + exponent
+    digits = raw_digits.lstrip("0")
+    point -= len(raw_digits) - len(digits)
+    digits = digits.rstrip("0")
+    if not digits:
+        return "0"
+
+    digit_count = len(digits)
+    if digit_count <= point <= 21:
+        body = digits + "0" * (point - digit_count)
+    elif 0 < point <= 21:
+        body = digits[:point] + "." + digits[point:]
+    elif -6 < point <= 0:
+        body = "0." + "0" * (-point) + digits
+    else:
+        exponent_out = point - 1
+        if digit_count == 1:
+            mantissa_out = digits
+        else:
+            mantissa_out = digits[0] + "." + digits[1:]
+        sign = "+" if exponent_out > 0 else "-"
+        body = f"{mantissa_out}e{sign}{abs(exponent_out)}"
+    return ("-" if negative else "") + body
+
+
+def _utf16_key(text: str) -> bytes:
+    return text.encode("utf-16-be")
+
+
+def _canonical_json(value: Any) -> str:
+    if value is None:
+        return "null"
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if isinstance(value, (int, float)):
+        return _canonical_number(value)
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, list):
+        return "[" + ",".join(_canonical_json(item) for item in value) + "]"
+    if isinstance(value, dict):
+        for key in value:
+            if not isinstance(key, str):
+                raise ValueError(f"object key {key!r} is not a string")
+        items = (
+            json.dumps(key, ensure_ascii=False)
+            + ":"
+            + _canonical_json(value[key])
+            for key in sorted(value, key=_utf16_key)
+        )
+        return "{" + ",".join(items) + "}"
+    raise ValueError(f"value of type {type(value).__name__} is not JSON")
+
+
 def canonical_json_bytes(value: Any) -> bytes:
-    """Encode JSON deterministically for hashing."""
-    return json.dumps(
-        value,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        allow_nan=False,
-    ).encode("utf-8")
+    """Encode JSON as RFC 8785 JCS: UTF-16 key order, ES number formatting."""
+    return _canonical_json(value).encode("utf-8")
 
 
 def canonical_digest(value: Any) -> str:
@@ -96,6 +182,11 @@ def _method_semantic_errors(data: Any) -> list[str]:
     errors: list[str] = []
     if not isinstance(data, dict):
         return errors
+
+    try:
+        canonical_digest(data)
+    except ValueError as error:
+        errors.append(f"document: cannot be canonicalized: {error}")
 
     metrics = data.get("metrics")
     if isinstance(metrics, list):
@@ -216,11 +307,106 @@ def _expected_factor_value(data: dict[str, Any], name: str) -> str | None:
         parameters = method.get("parameters")
         if not isinstance(parameters, dict):
             return None
-        return canonical_json_bytes(parameters).decode("utf-8")
+        try:
+            return canonical_json_bytes(parameters).decode("utf-8")
+        except ValueError:
+            return None
     else:
         return None
 
     return value if isinstance(value, str) and value else None
+
+
+STATISTIC_NAMES = frozenset({"median", "mean", "min", "max", "p95", "p99", "stdev"})
+STATISTIC_TOLERANCE = 1e-9
+
+
+def _percentile(ordered: list[float], fraction: float) -> float:
+    """Linear interpolation between closest ranks (the common R-7/numpy rule)."""
+    if len(ordered) == 1:
+        return float(ordered[0])
+    position = (len(ordered) - 1) * fraction
+    lower = math.floor(position)
+    upper = math.ceil(position)
+    if lower == upper:
+        return float(ordered[lower])
+    weight = position - lower
+    return float(
+        ordered[lower] + (ordered[upper] - ordered[lower]) * weight
+    )
+
+
+def compute_statistic(samples: list[float], name: str) -> float:
+    """Compute one declared statistic from raw samples."""
+    ordered = sorted(float(value) for value in samples)
+    if name == "median":
+        middle = len(ordered) // 2
+        if len(ordered) % 2:
+            return ordered[middle]
+        return (ordered[middle - 1] + ordered[middle]) / 2.0
+    if name == "mean":
+        return math.fsum(ordered) / len(ordered)
+    if name == "min":
+        return ordered[0]
+    if name == "max":
+        return ordered[-1]
+    if name == "p95":
+        return _percentile(ordered, 0.95)
+    if name == "p99":
+        return _percentile(ordered, 0.99)
+    if name == "stdev":
+        if len(ordered) < 2:
+            return 0.0
+        mean = math.fsum(ordered) / len(ordered)
+        variance = math.fsum((value - mean) ** 2 for value in ordered) / (
+            len(ordered) - 1
+        )
+        return math.sqrt(variance)
+    raise ValueError(f"unknown statistic {name!r}")
+
+
+def _statistics_errors(index: int, metric: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    samples = metric.get("samples")
+    statistics = metric.get("statistics")
+    if not isinstance(samples, list) or not samples or not isinstance(statistics, dict):
+        return errors
+
+    numeric_samples: list[float] = []
+    for sample in samples:
+        if isinstance(sample, bool) or not isinstance(sample, (int, float)):
+            return errors
+        try:
+            numeric = float(sample)
+        except OverflowError:
+            errors.append(
+                f"metrics[{index}].samples: values must be finite numbers"
+            )
+            return errors
+        if not math.isfinite(numeric):
+            errors.append(
+                f"metrics[{index}].samples: values must be finite numbers"
+            )
+            return errors
+        numeric_samples.append(numeric)
+
+    for name, reported in statistics.items():
+        if name not in STATISTIC_NAMES:
+            continue
+        if isinstance(reported, bool) or not isinstance(reported, (int, float)):
+            continue
+        expected = compute_statistic(numeric_samples, name)
+        if not math.isclose(
+            float(reported),
+            expected,
+            rel_tol=STATISTIC_TOLERANCE,
+            abs_tol=STATISTIC_TOLERANCE,
+        ):
+            errors.append(
+                f"metrics[{index}].statistics.{name}: reported {reported!r} "
+                f"does not match {expected!r} computed from embedded samples"
+            )
+    return errors
 
 
 def _result_semantic_errors(
@@ -236,6 +422,13 @@ def _result_semantic_errors(
         source = data.get("source")
         if not isinstance(source, dict) or source.get("dirty") is not False:
             errors.append("source.dirty: release evidence requires a clean checkout")
+
+    method = data.get("method")
+    if isinstance(method, dict) and isinstance(method.get("parameters"), dict):
+        try:
+            canonical_json_bytes(method["parameters"])
+        except ValueError as error:
+            errors.append(f"method.parameters: cannot be canonicalized: {error}")
 
     metrics = data.get("metrics")
     valid_status = data.get("status") == "valid"
@@ -263,6 +456,7 @@ def _result_semantic_errors(
                     f"metrics[{index}].samples: expected {sample_count} values "
                     f"to match sample_count, got {len(samples)}"
                 )
+        errors.extend(_statistics_errors(index, metric))
         interval = metric.get("confidence_interval")
         if isinstance(interval, dict):
             lower = interval.get("lower")
@@ -316,12 +510,18 @@ def _result_semantic_errors(
         key = comparability.get("key")
         if isinstance(factors, dict):
             if isinstance(key, str):
-                expected = comparability_key(factors)
-                if key != expected:
+                try:
+                    expected = comparability_key(factors)
+                except ValueError as error:
                     errors.append(
-                        "comparability.key: does not match SHA-256 of canonical "
-                        f"factors (expected {expected})"
+                        f"comparability.factors: cannot be canonicalized: {error}"
                     )
+                else:
+                    if key != expected:
+                        errors.append(
+                            "comparability.key: does not match SHA-256 of canonical "
+                            f"factors (expected {expected})"
+                        )
             for factor_name, factor_value in factors.items():
                 if factor_name not in KNOWN_FACTORS:
                     continue
@@ -349,8 +549,12 @@ def _cross_check_errors(data: dict[str, Any], method: Any) -> list[str]:
     if not isinstance(method, dict):
         return ["method: method document must be a JSON object"]
 
-    digest = canonical_digest(method)
-    if method_ref.get("digest") != digest:
+    try:
+        digest = canonical_digest(method)
+    except ValueError as error:
+        errors.append(f"method: cannot be canonicalized: {error}")
+        digest = None
+    if digest is not None and method_ref.get("digest") != digest:
         errors.append(
             "method.digest: does not match canonical SHA-256 of the method "
             f"document (expected {digest})"

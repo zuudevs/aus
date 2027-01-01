@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import io
 import json
+import math
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -203,6 +204,47 @@ class ResultSemanticTests(unittest.TestCase):
             [],
         )
 
+    def test_reported_statistics_must_match_embedded_samples(self) -> None:
+        result = copy.deepcopy(self.result)
+        result["metrics"][0]["statistics"]["median"] = 100.0
+        errors = validate.validate_result_document(result)
+        self.assertTrue(
+            any("statistics.median" in error and "does not match" in error for error in errors),
+            errors,
+        )
+
+        result = copy.deepcopy(self.result)
+        result["metrics"][0]["statistics"]["p95"] = 1235.0
+        errors = validate.validate_result_document(result)
+        self.assertTrue(
+            any("statistics.p95" in error and "does not match" in error for error in errors),
+            errors,
+        )
+
+        result = copy.deepcopy(self.result)
+        result["metrics"][0]["statistics"]["median"] = 1200.0 + 1e-7
+        self.assertEqual(
+            validate.validate_result_document(result, self.method),
+            [],
+        )
+
+    def test_statistics_are_not_recomputed_from_artifact_samples(self) -> None:
+        result = copy.deepcopy(self.result)
+        del result["metrics"][0]["samples"]
+        result["metrics"][0]["statistics"]["median"] = 100.0
+        result["artifacts"] = [
+            {
+                "path": "artifacts/raw.ndjson",
+                "role": "raw_samples",
+                "media_type": "application/x-ndjson",
+                "sha256": ZERO_SHA,
+            }
+        ]
+        self.assertEqual(
+            validate.validate_result_document(result, self.method),
+            [],
+        )
+
     def test_comparability_key_must_match_factors(self) -> None:
         result = copy.deepcopy(self.result)
         result["comparability"]["key"] = ZERO_SHA
@@ -350,6 +392,31 @@ class CrossValidationTests(unittest.TestCase):
         )
 
 
+class StatisticsTests(unittest.TestCase):
+    def test_statistic_definitions(self) -> None:
+        samples = [1.0, 2.0, 3.0, 4.0, 5.0]
+        self.assertEqual(validate.compute_statistic(samples, "median"), 3.0)
+        self.assertEqual(validate.compute_statistic([1.0, 2.0, 3.0, 4.0], "median"), 2.5)
+        self.assertEqual(validate.compute_statistic(samples, "mean"), 3.0)
+        self.assertEqual(validate.compute_statistic(samples, "min"), 1.0)
+        self.assertEqual(validate.compute_statistic(samples, "max"), 5.0)
+        self.assertAlmostEqual(validate.compute_statistic(samples, "p95"), 4.8)
+        self.assertAlmostEqual(validate.compute_statistic(samples, "p99"), 4.96)
+        self.assertAlmostEqual(
+            validate.compute_statistic(samples, "stdev"),
+            math.sqrt(2.5),
+        )
+
+    def test_single_sample_statistics(self) -> None:
+        self.assertEqual(validate.compute_statistic([7.0], "median"), 7.0)
+        self.assertEqual(validate.compute_statistic([7.0], "p95"), 7.0)
+        self.assertEqual(validate.compute_statistic([7.0], "stdev"), 0.0)
+
+    def test_unknown_statistic_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            validate.compute_statistic([1.0, 2.0], "p50")
+
+
 class CanonicalizationTests(unittest.TestCase):
     def test_canonical_digest_ignores_key_order_and_whitespace(self) -> None:
         first = {"b": [2, 3], "a": {"y": True, "x": "é"}}
@@ -357,6 +424,69 @@ class CanonicalizationTests(unittest.TestCase):
         self.assertEqual(
             validate.canonical_digest(first),
             validate.canonical_digest(second),
+        )
+
+    def test_numbers_follow_ecmascript_formatting(self) -> None:
+        cases = [
+            (1, "1"),
+            (1.0, "1"),
+            (-0.0, "0"),
+            (1.5, "1.5"),
+            (100.0, "100"),
+            (1e16, "10000000000000000"),
+            (1e20, "100000000000000000000"),
+            (1e21, "1e+21"),
+            (1.5e21, "1.5e+21"),
+            (1e-6, "0.000001"),
+            (1e-7, "1e-7"),
+            (1.5e-7, "1.5e-7"),
+            (1.2345678901234568e30, "1.2345678901234568e+30"),
+            (-2.5, "-2.5"),
+        ]
+        for value, expected in cases:
+            with self.subTest(value=value):
+                self.assertEqual(
+                    validate.canonical_json_bytes(value),
+                    expected.encode("utf-8"),
+                )
+
+    def test_equivalent_numeric_spellings_share_a_digest(self) -> None:
+        self.assertEqual(
+            validate.canonical_digest({"parameters": {"rate": 1}}),
+            validate.canonical_digest({"parameters": {"rate": 1.0}}),
+        )
+
+    def test_keys_sort_by_utf16_code_units(self) -> None:
+        # U+1F600 encodes as UTF-16 surrogate pair D83D DE00, which sorts
+        # before U+E000 even though its Unicode code point is larger.
+        value = {"\ue000": 1, "\U0001f600": 2}
+        self.assertEqual(
+            validate.canonical_json_bytes(value),
+            '{"\U0001f600":2,"\ue000":1}'.encode("utf-8"),
+        )
+
+    def test_unsafe_integers_are_rejected(self) -> None:
+        for value in (1 << 53, -(1 << 53)):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    validate.canonical_json_bytes(value)
+
+    def test_method_rejects_unsafe_integer_parameter(self) -> None:
+        method, _ = load_examples()
+        method["parameters"]["unsafe"] = 1 << 53
+        errors = validate.validate_method_document(method)
+        self.assertTrue(
+            any("safe integer" in error for error in errors),
+            errors,
+        )
+
+    def test_result_rejects_unsafe_integer_parameter(self) -> None:
+        method, result = load_examples()
+        result["method"]["parameters"]["unsafe"] = 1 << 53
+        errors = validate.validate_result_document(result)
+        self.assertTrue(
+            any("method.parameters" in error and "safe integer" in error for error in errors),
+            errors,
         )
 
 
