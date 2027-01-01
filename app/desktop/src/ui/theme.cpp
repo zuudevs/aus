@@ -46,6 +46,14 @@ Theme theme_for(ThemeMode mode) noexcept {
         vars::PaletteId::kLightSurfaceContainerHigh,
         vars::PaletteId::kDarkSurfaceContainerHigh
     );
+    theme.surface_container_low = pick(
+        vars::PaletteId::kLightSurfaceContainerLow,
+        vars::PaletteId::kDarkSurfaceContainerLow
+    );
+    theme.surface_container_lowest = pick(
+        vars::PaletteId::kLightSurfaceContainerLowest,
+        vars::PaletteId::kDarkSurfaceContainerLowest
+    );
     theme.primary =
         pick(vars::PaletteId::kLightPrimary, vars::PaletteId::kDarkPrimary);
     theme.on_primary =
@@ -58,15 +66,43 @@ Theme theme_for(ThemeMode mode) noexcept {
         vars::PaletteId::kLightOnPrimaryContainer,
         vars::PaletteId::kDarkOnPrimaryContainer
     );
+    theme.secondary_container = pick(
+        vars::PaletteId::kLightSecondaryContainer,
+        vars::PaletteId::kDarkSecondaryContainer
+    );
+    theme.on_secondary_container = pick(
+        vars::PaletteId::kLightOnSecondaryContainer,
+        vars::PaletteId::kDarkOnSecondaryContainer
+    );
     theme.error =
         pick(vars::PaletteId::kLightError, vars::PaletteId::kDarkError);
     theme.on_error =
         pick(vars::PaletteId::kLightOnError, vars::PaletteId::kDarkOnError);
+    theme.error_container = pick(
+        vars::PaletteId::kLightErrorContainer,
+        vars::PaletteId::kDarkErrorContainer
+    );
+    theme.on_error_container = pick(
+        vars::PaletteId::kLightOnErrorContainer,
+        vars::PaletteId::kDarkOnErrorContainer
+    );
     theme.outline =
         pick(vars::PaletteId::kLightOutline, vars::PaletteId::kDarkOutline);
+    theme.outline_variant = pick(
+        vars::PaletteId::kLightOutlineVariant,
+        vars::PaletteId::kDarkOutlineVariant
+    );
     theme.on_surface_variant = pick(
         vars::PaletteId::kLightOnSurfaceVariant,
         vars::PaletteId::kDarkOnSurfaceVariant
+    );
+    theme.inverse_surface = pick(
+        vars::PaletteId::kLightInverseSurface,
+        vars::PaletteId::kDarkInverseSurface
+    );
+    theme.inverse_on_surface = pick(
+        vars::PaletteId::kLightInverseOnSurface,
+        vars::PaletteId::kDarkInverseOnSurface
     );
     return theme;
 }

@@ -3,6 +3,8 @@
 #include <aus/desktop/application/vault_error.hpp>
 #include <aus/desktop/domain/vault_data.hpp>
 
+#include <vars/rounded.hpp>
+#include <vars/spacing.hpp>
 #include <vars/typography.hpp>
 
 #include <algorithm>
@@ -20,17 +22,31 @@ namespace aus::desktop::ui {
 
 namespace {
 
+/// Spacing and corner-radius tokens from `design/tokens`, so layout constants
+/// that match a design token stay pinned to it instead of drifting.
+constexpr float spacing_px(vars::Spacing spacing) noexcept {
+    return static_cast<float>(
+        vars::kSpacingInPx[static_cast<unsigned>(spacing)]
+    );
+}
+
+constexpr float radius_px(vars::Rounded radius) noexcept {
+    return static_cast<float>(
+        vars::kRoundedInPx[static_cast<unsigned>(radius)]
+    );
+}
+
 constexpr float kCardWidth           = 400.0F;
 constexpr float kListCardWidth       = 720.0F;
 constexpr float kFormCardWidth       = 480.0F;
 constexpr float kDeleteCardWidth     = 440.0F;
-constexpr float kWindowMargin        = 24.0F;
-constexpr float kWideWindowMargin    = 16.0F;
-constexpr float kCardPadding         = 24.0F;
-constexpr float kListPadding         = 16.0F;
+constexpr float kWindowMargin        = spacing_px(vars::Spacing::kGutterLarge);
+constexpr float kWideWindowMargin    = spacing_px(vars::Spacing::kGutterMedium);
+constexpr float kCardPadding         = spacing_px(vars::Spacing::kGutterLarge);
+constexpr float kListPadding         = spacing_px(vars::Spacing::kGutterMedium);
 constexpr float kCardGap             = 12.0F;
-constexpr float kListGap             = 8.0F;
-constexpr float kCardCornerRadius    = 12.0F;
+constexpr float kListGap             = spacing_px(vars::Spacing::kGutterSmall);
+constexpr float kCardCornerRadius    = radius_px(vars::Rounded::kMedium);
 constexpr float kFieldHeight         = 44.0F;
 constexpr float kCompactFieldHeight  = 40.0F;
 constexpr float kButtonHeight        = 44.0F;
@@ -38,7 +54,7 @@ constexpr float kCompactButtonHeight = 40.0F;
 constexpr float kSmallButtonHeight   = 28.0F;
 constexpr float kListTitleHeight     = 32.0F;
 constexpr float kErrorHeight         = 20.0F;
-constexpr float kControlRadius       = 8.0F;
+constexpr float kControlRadius       = radius_px(vars::Rounded::kDefault);
 constexpr float kRowGap              = 6.0F;
 
 bool is_ascii_space(char character) noexcept {
