@@ -815,6 +815,26 @@ void test_text_field_selection() {
     expect_eq(5u, field.caret(), "drag moves the caret");
     field.begin_pointer_selection(999);
     expect_eq(6u, field.caret(), "pointer offset clamped to the length");
+
+    // delete_range_preserving_caret shifts the caret and anchor past the
+    // deleted range and clamps offsets inside it.
+    field.clear();
+    field.insert_text("abcdef");
+    field.set_selection(4, 6);                 // anchor 4, caret 6 ("ef")
+    field.delete_range_preserving_caret(1, 3); // delete "bc"
+    expect_eq(
+        std::string_view("adef"),
+        field.text(),
+        "range deleted, rest of the value intact"
+    );
+    expect_eq(2u, field.anchor(), "anchor past the range shifts left");
+    expect_eq(4u, field.caret(), "caret past the range shifts left");
+
+    field.clear();
+    field.insert_text("abcdef");
+    field.set_selection(2, 2); // caret inside the future range
+    field.delete_range_preserving_caret(1, 3);
+    expect_eq(1u, field.caret(), "caret inside the range clamps to its start");
 }
 
 // --- AppModel -------------------------------------------------------------
@@ -1115,8 +1135,8 @@ void test_appmodel_clipboard_editing() {
     );
 
     // Pasting during an active composition ends it: the draft is erased at
-    // its recorded position, and a late commit inserts once instead of
-    // duplicating the draft.
+    // its recorded position while the paste lands at the user's caret, and
+    // a late commit inserts once instead of duplicating the draft.
     model.cancel_form();
     model.router()->focus(ui::AppModel::kSearchId);
     replace_text(model.search_field(), "ABCDE");
@@ -1125,13 +1145,16 @@ void test_appmodel_clipboard_editing() {
     paste_source = "XYZ";
     send_key(model, ui::KeyCode::V, false, true);
     expect_eq(
-        std::string_view("ABCDEXYZ"),
+        std::string_view("ABXYZCDE"),
         model.search_field()->text(),
-        "paste ends the composition and erases the draft"
+        "paste lands at the moved caret and erases the draft"
     );
     send_text(model, "\xE3\x81\x8B"); // the late IME commit
     expect_eq(
-        std::string_view("ABCDEXYZ\xE3\x81\x8B"),
+        std::string_view(
+            "ABXYZ\xE3\x81\x8B"
+            "CDE"
+        ),
         model.search_field()->text(),
         "late commit inserts once"
     );
@@ -1266,28 +1289,37 @@ void test_appmodel_text_composition() {
         "existing text intact after cancelled draft"
     );
 
-    // Moving the caret during a composition: the next update erases the old
-    // draft at its recorded position and the new draft takes its place — the
-    // composition stays anchored to its own position instead of following
-    // the moved caret: "keep medraft" with "draft" replaced by "more".
+    // Moving the caret during a composition: the old draft is erased at its
+    // recorded position while the user's caret survives the erase, and the
+    // new draft inserts at the moved caret: "keep medraft" with "draft"
+    // removed and "more" at index 3 is "kee" + "more" + "p me".
     replace_text(model.search_field(), "keep me");
     send_text_editing(model, "draft");         // draft lands at the end
     model.search_field()->set_selection(3, 3); // caret moves into the middle
     send_text_editing(model, "more");
     expect_eq(
-        std::string_view("keep memore"),
+        std::string_view(
+            "kee"
+            "more"
+            "p me"
+        ),
         model.search_field()->text(),
-        "moved caret keeps the composition anchored"
+        "moved caret survives the draft erase"
     );
 
-    // A commit arriving after the caret moved replaces the draft in place
-    // instead of inserting a duplicate at the moved caret.
+    // A commit arriving after the caret moved does not duplicate the draft:
+    // the draft is erased at its recorded position and the commit lands at
+    // the user's caret: "keep medraft" becomes "kee" + "draft" + "p me".
     replace_text(model.search_field(), "keep me");
     send_text_editing(model, "draft");
     model.search_field()->set_selection(3, 3);
     send_text(model, "draft"); // the IME commit for the moved-away draft
     expect_eq(
-        std::string_view("keep medraft"),
+        std::string_view(
+            "kee"
+            "draft"
+            "p me"
+        ),
         model.search_field()->text(),
         "late commit does not duplicate the draft"
     );

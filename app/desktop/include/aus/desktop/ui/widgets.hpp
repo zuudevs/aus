@@ -111,6 +111,11 @@ public:
     void set_selection(std::size_t anchor, std::size_t caret);
     /// Deletes the selected range (a no-op without a selection).
     void delete_selection();
+    /// Deletes the half-open byte range `[start, end)` while shifting the
+    /// caret and selection anchor that pointed past the range, keeping the
+    /// user's editing position intact; offsets inside the range clamp to its
+    /// start. Used when erasing an IME draft must not move the caret.
+    void delete_range_preserving_caret(std::size_t start, std::size_t end);
 
     /// Pointer caret placement: `offset` is a byte offset into the value.
     /// `begin` collapses the selection at the offset; `extend` moves only the

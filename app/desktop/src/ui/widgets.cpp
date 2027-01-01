@@ -86,6 +86,19 @@ std::size_t previous_word(std::string_view text, std::size_t index) noexcept {
     return 0;
 }
 
+/// Rebases `offset` past a deleted `[start, end)` range: offsets before the
+/// range stay, offsets inside clamp to its start, offsets past shift left.
+std::size_t
+rebase_offset(std::size_t offset, std::size_t start, std::size_t end) noexcept {
+    if (offset < start) {
+        return offset;
+    }
+    if (offset >= end) {
+        return offset - (end - start);
+    }
+    return start;
+}
+
 /// Move to the end of the next word: skip separators, then skip the word.
 /// `index` must be a boundary.
 std::size_t next_word(std::string_view text, std::size_t index) noexcept {
@@ -210,6 +223,22 @@ void TextField::delete_range(std::size_t start, std::size_t end) {
     length_ -= removed;
     caret_   = start;
     anchor_  = start;
+}
+
+void TextField::delete_range_preserving_caret(
+    std::size_t start,
+    std::size_t end
+) {
+    if (start >= end || end > length_) {
+        return;
+    }
+    const std::size_t removed = end - start;
+    for (std::size_t index = end; index < length_; ++index) {
+        text_[index - removed] = text_[index];
+    }
+    length_ -= removed;
+    caret_   = rebase_offset(caret_, start, end);
+    anchor_  = rebase_offset(anchor_, start, end);
 }
 
 void TextField::draw(const DrawContext &context) const {

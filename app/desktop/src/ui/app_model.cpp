@@ -802,10 +802,12 @@ void AppModel::erase_composition(TextField *field) {
         return;
     }
     // The draft is erased while it is still intact at its recorded position;
-    // an update or commit then replaces it there even when the caret moved
-    // away in the meantime. If the bytes changed (an edit elsewhere), the
-    // draft stays as ordinary text rather than risk deleting unrelated
-    // bytes.
+    // an update or commit then replaces it even when the caret moved away in
+    // the meantime. The caret and selection survive the erase (rebased past
+    // the deleted range) so a later Backspace, Delete, or paste acts where
+    // the user is, not where the draft was. If the bytes changed (an edit
+    // elsewhere), the draft stays as ordinary text rather than risk deleting
+    // unrelated bytes.
     if (end < count || field->length() < end) {
         return;
     }
@@ -813,8 +815,7 @@ void AppModel::erase_composition(TextField *field) {
     if (field->text().substr(start, count) != draft) {
         return;
     }
-    field->set_selection(start, end);
-    field->delete_selection();
+    field->delete_range_preserving_caret(start, end);
 }
 
 bool AppModel::is_button_id(WidgetId id) const noexcept {
