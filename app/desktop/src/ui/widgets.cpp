@@ -36,6 +36,69 @@ std::size_t utf8_sequence_length(unsigned char lead) noexcept {
     return 1;
 }
 
+/// True for the byte values a "word" movement treats as separators. The field
+/// is single-line and filters control characters on input, so only spaces and
+/// tabs can appear; multibyte lead bytes are never separators.
+bool is_space_byte(char character) noexcept {
+    return character == ' ' || character == '\t';
+}
+
+/// Start of the code point before `index` (which must be a boundary).
+std::size_t
+previous_code_point(std::string_view text, std::size_t index) noexcept {
+    if (index == 0) {
+        return 0;
+    }
+    std::size_t at = index - 1;
+    while (at > 0 && is_utf8_continuation(text[at])) {
+        --at;
+    }
+    return at;
+}
+
+/// End of the code point at `index`; clamped to the text end.
+std::size_t next_code_point(std::string_view text, std::size_t index) noexcept {
+    if (index >= text.size()) {
+        return text.size();
+    }
+    std::size_t sequence =
+        utf8_sequence_length(static_cast<unsigned char>(text[index]));
+    if (index + sequence > text.size()) {
+        sequence = text.size() - index;
+    }
+    return index + sequence;
+}
+
+/// Move to the start of the previous word: skip separators backwards, then
+/// skip the word backwards. `index` must be a boundary.
+std::size_t previous_word(std::string_view text, std::size_t index) noexcept {
+    std::size_t at = index;
+    while (at > 0 && is_space_byte(text[at - 1])) {
+        --at;
+    }
+    while (at > 0) {
+        const std::size_t previous = previous_code_point(text, at);
+        if (is_space_byte(text[previous])) {
+            return at;
+        }
+        at = previous;
+    }
+    return 0;
+}
+
+/// Move to the end of the next word: skip separators, then skip the word.
+/// `index` must be a boundary.
+std::size_t next_word(std::string_view text, std::size_t index) noexcept {
+    std::size_t at = index;
+    while (at < text.size() && is_space_byte(text[at])) {
+        at = next_code_point(text, at);
+    }
+    while (at < text.size() && !is_space_byte(text[at])) {
+        at = next_code_point(text, at);
+    }
+    return at;
+}
+
 /// Copies up to `max_code_points` code points into `dest`, appending an
 /// ellipsis when the text does not fit. Never splits a UTF-8 sequence.
 std::size_t copy_display_text(
@@ -123,6 +186,32 @@ void Button::set_label(std::string_view label) noexcept {
 
 // --- TextField ------------------------------------------------------------
 
+std::size_t TextField::snap(std::size_t index) const noexcept {
+    if (index >= length_) {
+        return length_;
+    }
+    // Walk back over continuation bytes to the lead byte so offsets handed to
+    // the caret or selection always sit on code point boundaries.
+    std::size_t at = index;
+    while (at > 0 && is_utf8_continuation(text_[at])) {
+        --at;
+    }
+    return at;
+}
+
+void TextField::delete_range(std::size_t start, std::size_t end) {
+    if (start >= end || end > length_) {
+        return;
+    }
+    const std::size_t removed = end - start;
+    for (std::size_t index = end; index < length_; ++index) {
+        text_[index - removed] = text_[index];
+    }
+    length_ -= removed;
+    caret_   = start;
+    anchor_  = start;
+}
+
 void TextField::draw(const DrawContext &context) const {
     InteractiveWidget::draw(context);
     if (context.draw_list == nullptr || !enabled_) {
@@ -137,34 +226,15 @@ void TextField::draw(const DrawContext &context) const {
     };
 
     if (length_ > 0) {
-        if (masked_) {
-            // The command's text view must outlive this call, so the mask is
-            // built into a member buffer rather than a stack temporary.
-            std::size_t position = 0;
-            for (std::size_t index = 0; index < length_; ++index) {
-                if (is_utf8_continuation(text_[index])) {
-                    continue;
-                }
-                mask_buffer_[position++] = kBullet[0];
-                mask_buffer_[position++] = kBullet[1];
-                mask_buffer_[position++] = kBullet[2];
-            }
-            context.draw_list->add_text(
-                text_rect,
-                text_style_,
-                std::string_view(mask_buffer_, position),
-                color_,
-                TextAlign::Left
-            );
-        } else {
-            context.draw_list->add_text(
-                text_rect,
-                text_style_,
-                std::string_view(text_, length_),
-                color_,
-                TextAlign::Left
-            );
-        }
+        // display_text() builds the mask into a member buffer for masked
+        // fields, so the command's text view outlives this call.
+        context.draw_list->add_text(
+            text_rect,
+            text_style_,
+            display_text(),
+            color_,
+            TextAlign::Left
+        );
     } else if (!placeholder_.empty()) {
         context.draw_list->add_text(
             text_rect,
@@ -176,47 +246,209 @@ void TextField::draw(const DrawContext &context) const {
     }
 }
 
+std::string_view TextField::display_text() const {
+    if (!masked_) {
+        return {text_, length_};
+    }
+    std::size_t position = 0;
+    for (std::size_t index = 0; index < length_; ++index) {
+        if (is_utf8_continuation(text_[index])) {
+            continue;
+        }
+        mask_buffer_[position++] = kBullet[0];
+        mask_buffer_[position++] = kBullet[1];
+        mask_buffer_[position++] = kBullet[2];
+    }
+    return {mask_buffer_, position};
+}
+
 void TextField::insert_text(std::string_view text) {
-    const std::size_t available = kMaxChars - length_;
-    if (available == 0) {
+    // Filter control characters: the field is single-line, so newlines and
+    // other non-printable input (including stray Ctrl+key characters) never
+    // belong in the value. At most `kMaxChars + 1` printable characters can
+    // ever matter (the value size plus the look-ahead the code point cut-back
+    // inspects), so arbitrarily long input cannot overflow the buffer.
+    char filtered[kMaxChars + 1];
+    std::size_t filtered_length = 0;
+    for (const char character : text) {
+        const auto byte = static_cast<unsigned char>(character);
+        if (byte < 0x20U || byte == 0x7FU) {
+            continue;
+        }
+        if (filtered_length >= kMaxChars + 1) {
+            break;
+        }
+        filtered[filtered_length++] = character;
+    }
+    if (filtered_length == 0) {
         return;
     }
-    std::size_t count = text.size() < available ? text.size() : available;
-    if (count < text.size()) {
+
+    // An insertion replaces the current selection, which may free room.
+    delete_selection();
+
+    const std::size_t available = kMaxChars - length_;
+    std::size_t count =
+        filtered_length < available ? filtered_length : available;
+    if (count < filtered_length) {
         // Never store a partial code point when the buffer fills up: back off
         // from the cut until it sits on a code point boundary.
-        while (count > 0 && is_utf8_continuation(text[count])) {
+        while (count > 0 && is_utf8_continuation(filtered[count])) {
             --count;
         }
     }
-    const std::size_t insert_at = caret_ < length_ ? caret_ : length_;
+    const std::size_t insert_at = caret_;
 
     for (std::size_t index = length_; index > insert_at; --index) {
         text_[index] = text_[index - 1];
     }
     for (std::size_t index = 0; index < count; ++index) {
-        text_[insert_at + index] = text[index];
+        text_[insert_at + index] = filtered[index];
     }
     length_ += count;
     caret_   = insert_at + count;
+    anchor_  = caret_;
+}
+
+void TextField::delete_selection() {
+    if (anchor_ == caret_) {
+        return;
+    }
+    const std::pair<std::size_t, std::size_t> range = selection_range();
+    delete_range(range.first, range.second);
 }
 
 void TextField::backspace() {
+    if (anchor_ != caret_) {
+        delete_selection();
+        return;
+    }
     if (caret_ == 0 || length_ == 0) {
         return;
     }
-    // Walk back over continuation bytes to the lead byte so a multibyte code
-    // point is removed as a whole and the stored value stays valid UTF-8.
-    std::size_t at = caret_ - 1;
-    while (at > 0 && is_utf8_continuation(text_[at])) {
-        --at;
+    // Remove the whole code point before the caret so multibyte characters go
+    // as a unit and the stored value stays valid UTF-8.
+    delete_range(previous_code_point(text(), caret_), caret_);
+}
+
+void TextField::delete_forward() {
+    if (anchor_ != caret_) {
+        delete_selection();
+        return;
     }
-    const std::size_t removed = caret_ - at;
-    for (std::size_t index = at; index + removed < length_; ++index) {
-        text_[index] = text_[index + removed];
+    if (caret_ >= length_) {
+        return;
     }
-    length_ -= removed;
-    caret_   = at;
+    delete_range(caret_, next_code_point(text(), caret_));
+}
+
+void TextField::delete_word_backwards() {
+    if (anchor_ != caret_) {
+        delete_selection();
+        return;
+    }
+    const std::size_t target = previous_word(text(), caret_);
+    if (target < caret_) {
+        delete_range(target, caret_);
+    }
+}
+
+void TextField::delete_word_forward() {
+    if (anchor_ != caret_) {
+        delete_selection();
+        return;
+    }
+    std::size_t target = next_word(text(), caret_);
+    // Consume trailing separators too, so deleting a word never leaves a
+    // double space behind.
+    while (target < length_ && is_space_byte(text_[target])) {
+        ++target;
+    }
+    if (target > caret_) {
+        delete_range(caret_, target);
+    }
+}
+
+void TextField::move_caret(int direction, bool extend, bool word) {
+    std::size_t target;
+    if (word) {
+        target = direction < 0 ? previous_word(text(), caret_)
+                               : next_word(text(), caret_);
+    } else if (direction < 0) {
+        target = previous_code_point(text(), caret_);
+    } else {
+        target = next_code_point(text(), caret_);
+    }
+    caret_ = snap(target);
+    if (!extend) {
+        anchor_ = caret_;
+    }
+}
+
+void TextField::move_home(bool extend) {
+    caret_ = 0;
+    if (!extend) {
+        anchor_ = 0;
+    }
+}
+
+void TextField::move_end(bool extend) {
+    caret_ = length_;
+    if (!extend) {
+        anchor_ = length_;
+    }
+}
+
+void TextField::select_all() {
+    anchor_ = 0;
+    caret_  = length_;
+}
+
+void TextField::set_selection(std::size_t anchor, std::size_t caret) {
+    anchor_ = snap(anchor);
+    caret_  = snap(caret);
+}
+
+void TextField::begin_pointer_selection(std::size_t offset) {
+    caret_  = snap(offset);
+    anchor_ = caret_;
+}
+
+void TextField::extend_pointer_selection(std::size_t offset) {
+    caret_ = snap(offset);
+}
+
+std::pair<std::size_t, std::size_t>
+TextField::selection_range() const noexcept {
+    if (anchor_ <= caret_) {
+        return {anchor_, caret_};
+    }
+    return {caret_, anchor_};
+}
+
+std::string_view TextField::selection() const noexcept {
+    const std::pair<std::size_t, std::size_t> range = selection_range();
+    return {text_ + range.first, range.second - range.first};
+}
+
+std::size_t TextField::code_point_boundaries(
+    std::size_t *out,
+    std::size_t max
+) const noexcept {
+    if (out == nullptr || max == 0) {
+        return 0;
+    }
+    std::size_t count = 0;
+    out[count++]      = 0;
+    std::size_t index = 0;
+    while (index < length_ && count < max) {
+        index += utf8_sequence_length(static_cast<unsigned char>(text_[index]));
+        if (index > length_) {
+            index = length_;
+        }
+        out[count++] = index;
+    }
+    return count;
 }
 
 // --- AccountRow -----------------------------------------------------------

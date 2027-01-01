@@ -125,11 +125,21 @@ void replace_text(ui::TextField *field, std::string_view text) {
     field->insert_text(text);
 }
 
-void send_key(ui::AppModel &model, ui::KeyCode key, bool shift = false) {
+void send_key(
+    ui::AppModel &model,
+    ui::KeyCode key,
+    bool shift  = false,
+    bool ctrl   = false,
+    bool alt    = false,
+    bool repeat = false
+) {
     ui::InputEvent event{};
-    event.kind  = ui::InputEvent::Kind::KeyDown;
-    event.key   = key;
-    event.shift = shift;
+    event.kind   = ui::InputEvent::Kind::KeyDown;
+    event.key    = key;
+    event.shift  = shift;
+    event.ctrl   = ctrl;
+    event.alt    = alt;
+    event.repeat = repeat;
     model.handle_event(event);
 }
 
@@ -137,6 +147,24 @@ void send_text(ui::AppModel &model, std::string_view text) {
     ui::InputEvent event{};
     event.kind = ui::InputEvent::Kind::TextInput;
     event.text = text;
+    model.handle_event(event);
+}
+
+void send_text_editing(ui::AppModel &model, std::string_view text) {
+    ui::InputEvent event{};
+    event.kind = ui::InputEvent::Kind::TextEditing;
+    event.text = text;
+    model.handle_event(event);
+}
+
+void send_pointer(
+    ui::AppModel &model,
+    ui::Vec2 position,
+    ui::InputEvent::Kind kind
+) {
+    ui::InputEvent event{};
+    event.kind     = kind;
+    event.position = position;
     model.handle_event(event);
 }
 
@@ -192,6 +220,23 @@ std::string draw_model_texts(
         *was_full = list.full();
     }
     return texts;
+}
+
+// Arranges, updates, and draws one frame, returning the number of solid-rect
+// commands emitted; used to assert the caret / selection overlay appears.
+std::size_t count_solid_rects(ui::AppModel &model) {
+    ui::FrameArena arena(std::size_t{96} * 1024);
+    model.arrange(1024.0F, 720.0F);
+    ui::DrawList list(&arena, ui::AppModel::kDrawCommandCount);
+    model.update(0.016, &arena);
+    model.draw(&list);
+    std::size_t count = 0;
+    for (const ui::DrawCommand &command : list.commands()) {
+        if (command.kind == ui::DrawCommandKind::SolidRect) {
+            ++count;
+        }
+    }
+    return count;
 }
 
 const domain::TotpAccount *
@@ -525,6 +570,213 @@ void test_text_field_draw() {
     }
 }
 
+void test_text_field_selection() {
+    ui::TextField field;
+
+    // Insert replaces the selection.
+    field.insert_text("hello world");
+    field.set_selection(5, 11); // " world"
+    expect(field.has_selection(), "selection set");
+    expect_eq(
+        std::string_view(" world"),
+        field.selection(),
+        "selection content"
+    );
+    field.insert_text("WORLD");
+    expect_eq(
+        std::string_view("helloWORLD"),
+        field.text(),
+        "insert replaces selection"
+    );
+    expect_eq(10u, field.caret(), "caret after replacement");
+    expect(!field.has_selection(), "selection collapsed after insert");
+
+    // Backspace and Delete remove the selection.
+    field.clear();
+    field.insert_text("abcdef");
+    field.set_selection(1, 4); // "bcd"
+    field.backspace();
+    expect_eq(
+        std::string_view("aef"),
+        field.text(),
+        "backspace removes selection"
+    );
+    expect_eq(1u, field.caret(), "caret at selection start");
+
+    field.set_selection(1, 3); // "ef"
+    field.delete_forward();
+    expect_eq(std::string_view("a"), field.text(), "delete removes selection");
+
+    // Delete at the end and backspace at the start are no-ops.
+    field.clear();
+    field.insert_text("xy");
+    field.move_end(false);
+    expect_eq(2u, field.caret(), "move_end reaches the end");
+    field.delete_forward();
+    expect_eq(std::string_view("xy"), field.text(), "delete at end is a no-op");
+    field.move_home(false);
+    expect_eq(0u, field.caret(), "move_home reaches the start");
+    field.backspace();
+    expect_eq(
+        std::string_view("xy"),
+        field.text(),
+        "backspace at start is a no-op"
+    );
+
+    // Caret movement stays on code point boundaries. The value is a, U+00E9,
+    // b (bytes 0, 1-2, 3); the strings are split so the hex escapes cannot
+    // swallow the following letter.
+    field.clear();
+    field.insert_text(
+        "a\xC3\xA9"
+        "b"
+    );
+    field.move_end(false);
+    field.move_caret(-1, false);
+    expect_eq(3u, field.caret(), "left from end lands before 'b'");
+    field.move_caret(-1, false);
+    expect_eq(1u, field.caret(), "left crosses the two-byte char");
+    field.move_caret(1, true);
+    expect(field.has_selection(), "shift+right extends");
+    expect_eq(1u, field.anchor(), "anchor stays at the extend start");
+    expect_eq(3u, field.caret(), "caret extended over the two-byte char");
+    expect_eq(
+        std::string_view("\xC3\xA9"),
+        field.selection(),
+        "selection covers the two-byte char"
+    );
+
+    // Select all, then shift+Home collapses to the start.
+    field.clear();
+    field.insert_text("select me");
+    field.select_all();
+    expect_eq(
+        std::string_view("select me"),
+        field.selection(),
+        "select all selects the value"
+    );
+    field.move_home(true);
+    expect_eq(0u, field.caret(), "shift+home collapses to start");
+    expect(!field.has_selection(), "no selection at the start");
+
+    // Word movement and deletion.
+    field.clear();
+    field.insert_text("alpha beta gamma");
+    field.move_home(false);
+    field.move_caret(1, false, true); // word right
+    expect_eq(5u, field.caret(), "word move stops at the separator");
+    field.move_caret(1, false, true);
+    expect_eq(10u, field.caret(), "word move crosses the separator");
+    field.move_caret(-1, false, true); // word left
+    expect_eq(6u, field.caret(), "word move back starts the word");
+    field.delete_word_forward();
+    expect_eq(
+        std::string_view("alpha gamma"),
+        field.text(),
+        "word delete forward"
+    );
+
+    field.clear();
+    field.insert_text("alpha beta");
+    field.move_end(false);
+    field.delete_word_backwards();
+    expect_eq(
+        std::string_view("alpha "),
+        field.text(),
+        "word delete backwards"
+    );
+
+    // set_selection clamps and snaps to code point boundaries.
+    field.clear();
+    field.insert_text("a\xC3\xA9");
+    field.set_selection(1, 99);
+    expect_eq(1u, field.anchor(), "anchor clamped at the start");
+    expect_eq(3u, field.caret(), "caret clamped to the end");
+    field.set_selection(2, 0); // anchor inside the two-byte char
+    expect_eq(1u, field.anchor(), "anchor snapped to boundary");
+    expect_eq(0u, field.caret(), "caret snapped to start");
+
+    // selection() normalizes a reversed range.
+    field.clear();
+    field.insert_text("abcdef");
+    field.set_selection(4, 1);
+    expect_eq(
+        std::string_view("bcd"),
+        field.selection(),
+        "reversed selection normalized"
+    );
+
+    // Control characters never reach the value.
+    field.clear();
+    field.insert_text(
+        "a\nb\tc\x1B"
+        "d"
+    );
+    expect_eq(
+        std::string_view("abcd"),
+        field.text(),
+        "control characters filtered"
+    );
+
+    // Capacity truncation never leaves a partial code point behind, even for
+    // input far longer than the buffer.
+    field.clear();
+    const std::string long_text(300, 'x');
+    field.insert_text(long_text);
+    expect_eq(
+        ui::TextField::kMaxChars,
+        field.length(),
+        "long insert capped at capacity"
+    );
+    field.clear();
+    const std::string almost_full(ui::TextField::kMaxChars - 1, 'a');
+    field.insert_text(almost_full);
+    field.insert_text("\xC3\xA9\xC3\xA9");
+    expect_eq(
+        ui::TextField::kMaxChars - 1,
+        field.length(),
+        "two-byte chars dropped at capacity"
+    );
+
+    // Code point boundaries and display text.
+    field.clear();
+    field.insert_text("a\xC3\xA9\xE2\x98\x95"); // 1 + 2 + 3 bytes
+    std::size_t boundaries[ui::TextField::kMaxChars + 1];
+    const std::size_t count = field.code_point_boundaries(
+        boundaries,
+        sizeof(boundaries) / sizeof(boundaries[0])
+    );
+    expect_eq(4u, count, "boundaries include start and end");
+    expect_eq(0u, boundaries[0], "first boundary at zero");
+    expect_eq(1u, boundaries[1], "boundary after 'a'");
+    expect_eq(3u, boundaries[2], "boundary after the two-byte char");
+    expect_eq(6u, boundaries[3], "last boundary is the length");
+    expect_eq(
+        std::string_view("a\xC3\xA9\xE2\x98\x95"),
+        field.display_text(),
+        "plain display text is the value"
+    );
+    field.set_masked(true);
+    expect_eq(
+        std::string_view("\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2"),
+        field.display_text(),
+        "masked display text is bullets"
+    );
+
+    // Pointer selection snaps, clamps, and extends from the anchor.
+    field.set_masked(false);
+    field.clear();
+    field.insert_text("abcdef");
+    field.begin_pointer_selection(2);
+    expect_eq(2u, field.caret(), "pointer places the caret");
+    expect(!field.has_selection(), "pointer click collapses the selection");
+    field.extend_pointer_selection(5);
+    expect_eq(2u, field.anchor(), "drag keeps the anchor");
+    expect_eq(5u, field.caret(), "drag moves the caret");
+    field.begin_pointer_selection(999);
+    expect_eq(6u, field.caret(), "pointer offset clamped to the length");
+}
+
 // --- AppModel -------------------------------------------------------------
 
 void test_appmodel_create_validation() {
@@ -637,6 +889,271 @@ void test_appmodel_text_routing() {
         model.password_field()->text(),
         "Backspace routed to focused field"
     );
+}
+
+void test_appmodel_text_selection_routing() {
+    TempDir dir;
+    app::FileVaultStore store(dir.path("vault.aus"));
+    app::VaultService vault(store);
+    ui::AppModel model(vault);
+    create_vault(model);
+    add_account_via_ui(model, "GitHub", "alice", "JBSWY3DPEHPK3PXP");
+    add_account_via_ui(model, "GitLab", "bob", "MFRGGZDFMZTWQ2LK");
+
+    // The list screen keeps focus on the search field.
+    expect_eq(
+        ui::AppModel::kSearchId,
+        model.router()->focused(),
+        "search focused on the list"
+    );
+    send_text(model, "git");
+    expect_eq(2u, model.result_count(), "search filters accounts");
+
+    // Caret movement keys route to the focused field.
+    send_key(model, ui::KeyCode::Home);
+    expect_eq(0u, model.search_field()->caret(), "Home moves to the start");
+    send_key(model, ui::KeyCode::Right);
+    expect_eq(1u, model.search_field()->caret(), "Right moves one code point");
+    send_key(model, ui::KeyCode::Right, true); // Shift+Right
+    expect(model.search_field()->has_selection(), "Shift+Right selects");
+    send_key(model, ui::KeyCode::End);
+    expect_eq(3u, model.search_field()->caret(), "End moves to the caret end");
+    expect(
+        !model.search_field()->has_selection(),
+        "End collapses the selection"
+    );
+
+    // Ctrl+A selects all; typing replaces the selection and refreshes search.
+    send_key(model, ui::KeyCode::A, false, true);
+    expect_eq(
+        3u,
+        model.search_field()->selection().size(),
+        "Ctrl+A selects the whole value"
+    );
+    send_text(model, "hub");
+    expect_eq(
+        std::string_view("hub"),
+        model.search_field()->text(),
+        "typing replaces the selection"
+    );
+    expect_eq(1u, model.result_count(), "search refreshed after replace");
+
+    // Backspace with a selection removes the selection.
+    model.search_field()->set_selection(0, 1);
+    send_key(model, ui::KeyCode::Backspace);
+    expect_eq(
+        std::string_view("ub"),
+        model.search_field()->text(),
+        "Backspace removes the selection"
+    );
+    expect_eq(1u, model.result_count(), "search refreshed after Backspace");
+
+    // Delete removes forward of the caret.
+    model.search_field()->move_home(false);
+    send_key(model, ui::KeyCode::Delete);
+    expect_eq(
+        std::string_view("b"),
+        model.search_field()->text(),
+        "Delete removes forward"
+    );
+
+    // Ctrl+word movement and Ctrl+Backspace work through the router.
+    send_key(model, ui::KeyCode::A, false, true);     // select the leftover "b"
+    send_text(model, "one two");                      // replaces it
+    send_key(model, ui::KeyCode::Home);
+    send_key(model, ui::KeyCode::Right, false, true); // Ctrl+Right
+    expect_eq(3u, model.search_field()->caret(), "Ctrl+Right jumps a word");
+    send_key(model, ui::KeyCode::Backspace, false, true); // Ctrl+Backspace
+    expect_eq(
+        std::string_view(" two"),
+        model.search_field()->text(),
+        "Ctrl+Backspace deletes a word"
+    );
+}
+
+void test_appmodel_clipboard_editing() {
+    TempDir dir;
+    app::FileVaultStore store(dir.path("vault.aus"));
+    app::VaultService vault(store);
+    std::vector<std::string> clipboard;
+    std::optional<std::string> paste_source;
+    ui::AppModel model(
+        vault,
+        ui::ThemeMode::Light,
+        {},
+        {},
+        [&clipboard](std::string_view text) { clipboard.emplace_back(text); }
+    );
+    model.set_clipboard_reader([&paste_source]() -> std::optional<std::string> {
+        return paste_source;
+    });
+    create_vault(model);
+    add_account_via_ui(model, "Hello app", "world", "JBSWY3DPEHPK3PXP");
+
+    // Copy writes the selection to the clipboard.
+    model.router()->focus(ui::AppModel::kSearchId);
+    send_text(model, "abc");
+    expect_eq(0u, model.result_count(), "search narrows to no matches");
+    model.search_field()->select_all();
+    send_key(model, ui::KeyCode::C, false, true);
+    expect_eq(1u, clipboard.size(), "copy wrote the clipboard");
+    if (!clipboard.empty()) {
+        expect_eq(
+            std::string("abc"),
+            clipboard[0],
+            "copy carried the selection"
+        );
+    }
+
+    // Cut copies and deletes; the emptied search shows every account again.
+    send_key(model, ui::KeyCode::X, false, true);
+    expect_eq(2u, clipboard.size(), "cut wrote the clipboard");
+    if (clipboard.size() == 2) {
+        expect_eq(std::string("abc"), clipboard[1], "cut carried the text");
+    }
+    expect_eq(0u, model.search_field()->length(), "cut emptied the field");
+    expect_eq(1u, model.result_count(), "search refreshed after cut");
+
+    // Paste inserts at the caret and refreshes search.
+    paste_source = "hello";
+    send_key(model, ui::KeyCode::V, false, true);
+    expect_eq(
+        std::string_view("hello"),
+        model.search_field()->text(),
+        "paste inserted the clipboard"
+    );
+    expect_eq(1u, model.result_count(), "search refreshed after paste");
+
+    // A failing reader reports the clipboard as unavailable.
+    paste_source.reset();
+    send_key(model, ui::KeyCode::V, false, true);
+    expect_eq(
+        std::string("Clipboard is unavailable."),
+        model.feedback_message(),
+        "failed paste reports unavailable"
+    );
+
+    // Masked fields reject copy and cut but accept paste.
+    model.open_add_account();
+    model.router()->focus(ui::AppModel::kSecretId);
+    send_text(model, "JBSWY3DPEHPK3PXP");
+    model.secret_field()->select_all();
+    const std::size_t before = clipboard.size();
+    send_key(model, ui::KeyCode::C, false, true);
+    expect_eq(before, clipboard.size(), "masked copy denied");
+    send_key(model, ui::KeyCode::X, false, true);
+    expect_eq(before, clipboard.size(), "masked cut denied");
+    expect(
+        model.secret_field()->has_selection(),
+        "masked selection kept after denied copy"
+    );
+    paste_source = "MFRGGZDFMZTWQ2LK";
+    send_key(model, ui::KeyCode::V, false, true);
+    expect_eq(
+        std::string_view("MFRGGZDFMZTWQ2LK"),
+        model.secret_field()->text(),
+        "masked paste allowed"
+    );
+}
+
+void test_appmodel_text_composition() {
+    TempDir dir;
+    app::FileVaultStore store(dir.path("vault.aus"));
+    app::VaultService vault(store);
+    ui::AppModel model(vault);
+    create_vault(model);
+    model.router()->focus(ui::AppModel::kSearchId);
+
+    // A composition draft replaces the previous draft.
+    send_text_editing(model, "\xE3\x81\x8B");
+    expect_eq(
+        std::string_view("\xE3\x81\x8B"),
+        model.search_field()->text(),
+        "composition draft inserted"
+    );
+    send_text_editing(model, "\xE3\x81\x8B\xE3\x82\x93");
+    expect_eq(
+        std::string_view("\xE3\x81\x8B\xE3\x82\x93"),
+        model.search_field()->text(),
+        "composition replaces the previous draft"
+    );
+
+    // The committed text keeps a single copy.
+    send_text(model, "\xE3\x81\x8B\xE3\x82\x93");
+    expect_eq(
+        std::string_view("\xE3\x81\x8B\xE3\x82\x93"),
+        model.search_field()->text(),
+        "commit does not duplicate the draft"
+    );
+
+    // An empty composition ends without committing.
+    send_text_editing(model, "x");
+    send_text_editing(model, "");
+    expect_eq(
+        std::string_view("\xE3\x81\x8B\xE3\x82\x93"),
+        model.search_field()->text(),
+        "cancelled composition removed"
+    );
+
+    // A later composition still works.
+    send_text_editing(model, "ab");
+    send_text_editing(model, "");
+    expect_eq(
+        std::string_view("\xE3\x81\x8B\xE3\x82\x93"),
+        model.search_field()->text(),
+        "second composition cleaned up"
+    );
+}
+
+void test_appmodel_caret_overlay_and_pointer() {
+    TempDir dir;
+    app::FileVaultStore store(dir.path("vault.aus"));
+    app::VaultService vault(store);
+    ui::AppModel model(vault);
+    create_vault(model);
+    model.router()->focus(ui::AppModel::kSearchId);
+
+    // Without a measurer no caret geometry is emitted.
+    const std::size_t baseline = count_solid_rects(model);
+
+    // A fixed 7 px per character measurer makes the geometry predictable.
+    model.set_text_measurer([](vars::TextStyleId, std::string_view text) {
+        return static_cast<float>(text.size()) * 7.0F;
+    });
+    expect_eq(
+        baseline + 1,
+        count_solid_rects(model),
+        "focused field emits the caret"
+    );
+
+    model.search_field()->insert_text("abc");
+    model.search_field()->select_all();
+    expect_eq(
+        baseline + 2,
+        count_solid_rects(model),
+        "selection adds the highlight rect"
+    );
+
+    // Pointer placement maps x onto the nearest code point boundary.
+    const ui::Rect bounds = model.search_field()->bounds();
+    const float center_y  = bounds.y + bounds.height / 2.0F;
+    send_pointer(
+        model,
+        ui::Vec2{bounds.x + ui::TextField::kPaddingX + 9.0F, center_y},
+        ui::InputEvent::Kind::PointerDown
+    );
+    expect_eq(1u, model.search_field()->caret(), "click places the caret");
+    expect(
+        !model.search_field()->has_selection(),
+        "click collapses the selection"
+    );
+    send_pointer(
+        model,
+        ui::Vec2{bounds.x + ui::TextField::kPaddingX + 20.0F, center_y},
+        ui::InputEvent::Kind::PointerMove
+    );
+    expect_eq(1u, model.search_field()->anchor(), "drag keeps the anchor");
+    expect_eq(3u, model.search_field()->caret(), "drag extends the caret");
 }
 
 void test_appmodel_auto_lock() {
@@ -2639,9 +3156,14 @@ int main() {
         test_theme_contrast();
         test_text_field_editing();
         test_text_field_draw();
+        test_text_field_selection();
         test_appmodel_create_validation();
         test_appmodel_create_and_lock_unlock();
         test_appmodel_text_routing();
+        test_appmodel_text_selection_routing();
+        test_appmodel_clipboard_editing();
+        test_appmodel_text_composition();
+        test_appmodel_caret_overlay_and_pointer();
         test_appmodel_auto_lock();
         test_appmodel_draw_emits_screen();
         test_appmodel_account_list_and_crud();

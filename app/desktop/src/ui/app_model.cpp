@@ -6,6 +6,7 @@
 #include <vars/typography.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <limits>
@@ -232,6 +233,14 @@ void AppModel::set_file_dialog_launcher(FileDialogLauncher launcher) {
     file_dialog_launcher_ = std::move(launcher);
 }
 
+void AppModel::set_clipboard_reader(ClipboardReader reader) {
+    clipboard_reader_ = std::move(reader);
+}
+
+void AppModel::set_text_measurer(TextMeasurer measurer) {
+    text_measurer_ = std::move(measurer);
+}
+
 void AppModel::clear_pending_dialog() noexcept {
     pending_dialog_id_ = 0;
 }
@@ -352,6 +361,7 @@ void AppModel::draw(DrawList *draw_list) {
     );
     const DrawContext context{draw_list, &resources_};
     root_->draw(context);
+    draw_text_overlay(draw_list);
     draw_focus_ring(draw_list);
 }
 
@@ -386,6 +396,111 @@ void AppModel::draw_focus_ring(DrawList *draw_list) {
         Rect{ring.right() - thickness, ring.y, thickness, ring.height},
         focus_ring_.color
     );
+}
+
+// --- Caret and selection overlay -------------------------------------------
+
+// UTF-8 length of the bullet (U+2022) a masked field renders per code point.
+constexpr std::size_t kBulletBytes = 3;
+
+float AppModel::caret_x(const TextField &field, std::size_t offset) const {
+    if (!text_measurer_) {
+        return -1.0F;
+    }
+    std::size_t boundaries[TextField::kMaxChars + 1];
+    const std::size_t count = field.code_point_boundaries(
+        boundaries,
+        sizeof(boundaries) / sizeof(boundaries[0])
+    );
+    // Count the code points starting before `offset`. Masked fields render
+    // one bullet per code point, so their display offsets are three bytes per
+    // code point; plain fields share the stored offsets.
+    std::size_t code_points = 0;
+    while (code_points < count && boundaries[code_points] < offset) {
+        ++code_points;
+    }
+    const std::string_view display = field.display_text();
+    const std::size_t display_offset =
+        field.masked() ? code_points * kBulletBytes : offset;
+    return field.bounds().x + TextField::kPaddingX +
+           text_measurer_(
+               field.text_style(),
+               display.substr(0, display_offset)
+           );
+}
+
+std::size_t
+AppModel::pointer_offset_for(const TextField &field, Vec2 position) const {
+    if (!text_measurer_) {
+        return field.caret();
+    }
+    const float relative_x =
+        position.x - field.bounds().x - TextField::kPaddingX;
+    std::size_t boundaries[TextField::kMaxChars + 1];
+    const std::size_t count = field.code_point_boundaries(
+        boundaries,
+        sizeof(boundaries) / sizeof(boundaries[0])
+    );
+    const std::string_view display = field.display_text();
+    // The caret lands on the code point boundary nearest the click.
+    std::size_t best               = 0;
+    float best_distance            = std::numeric_limits<float>::max();
+    for (std::size_t index = 0; index < count; ++index) {
+        const std::size_t display_offset =
+            field.masked() ? index * kBulletBytes : boundaries[index];
+        const float x = text_measurer_(
+            field.text_style(),
+            display.substr(0, display_offset)
+        );
+        const float distance = std::abs(x - relative_x);
+        if (distance < best_distance) {
+            best_distance = distance;
+            best          = boundaries[index];
+        }
+    }
+    return best;
+}
+
+void AppModel::draw_text_overlay(DrawList *draw_list) {
+    if (draw_list == nullptr || !text_measurer_ || router_ == nullptr) {
+        return;
+    }
+    TextField *field = focused_text_field(router_->focused());
+    if (field == nullptr || !field->focused() || !field->enabled()) {
+        return;
+    }
+    const Rect bounds = field->bounds();
+
+    // Selection highlight, drawn over the text with low alpha so the value
+    // stays readable underneath.
+    if (field->has_selection()) {
+        const std::pair<std::size_t, std::size_t> range =
+            field->selection_range();
+        const float start_x = caret_x(*field, range.first);
+        const float end_x   = caret_x(*field, range.second);
+        if (start_x >= 0.0F && end_x > start_x) {
+            Color selection = theme_.primary;
+            selection.alpha = 90;
+            draw_list->add_solid_rect(
+                Rect{
+                    start_x,
+                    bounds.y + 4.0F,
+                    end_x - start_x,
+                    bounds.height - 8.0F
+                },
+                selection
+            );
+        }
+    }
+
+    // Caret.
+    const float caret = caret_x(*field, field->caret());
+    if (caret >= 0.0F) {
+        draw_list->add_solid_rect(
+            Rect{caret, bounds.y + 6.0F, 2.0F, bounds.height - 12.0F},
+            theme_.on_surface
+        );
+    }
 }
 
 // --- Input ----------------------------------------------------------------
@@ -426,32 +541,39 @@ void AppModel::process_action(const UiAction &action) {
         if (field == nullptr) {
             break;
         }
+        // The committed text ends any in-progress IME composition first, so
+        // the composition draft is never duplicated by the commit.
+        erase_composition(field);
         field->insert_text(action.text);
-        if (field == search_field_) {
-            search_query_ = std::string(field->text());
-            page_index_   = 0;
-            clear_feedback();
-            refresh_account_rows();
-        } else {
-            clear_error();
+        after_field_edit(field);
+        break;
+    }
+    case UiActionKind::TextEditing: {
+        TextField *field = focused_text_field(action.widget);
+        if (field == nullptr) {
+            break;
         }
+        // Each composition update replaces the previous draft; empty text
+        // ends the composition without committing.
+        erase_composition(field);
+        if (!action.text.empty()) {
+            field->insert_text(action.text);
+            composing_.assign(action.text);
+            composing_field_ = action.widget;
+        }
+        after_field_edit(field);
         break;
     }
     case UiActionKind::KeyPressed:
-        if (action.key == KeyCode::Backspace) {
-            TextField *field = focused_text_field(action.widget);
-            if (field != nullptr) {
-                field->backspace();
-                if (field == search_field_) {
-                    search_query_ = std::string(field->text());
-                    page_index_   = 0;
-                    clear_feedback();
-                    refresh_account_rows();
-                } else {
-                    clear_error();
-                }
-            }
-        } else if (action.key == KeyCode::Escape) {
+        if (handle_field_key(action)) {
+            break;
+        }
+        // Auto-repeat applies to text editing (handled above); activation keys
+        // act on the initial press alone.
+        if (action.repeat) {
+            break;
+        }
+        if (action.key == KeyCode::Escape) {
             if (vault_.unlocked() && view_ != AccountView::List) {
                 cancel_form();
             }
@@ -479,11 +601,175 @@ void AppModel::process_action(const UiAction &action) {
             }
         }
         break;
-    case UiActionKind::FocusChanged:
-    case UiActionKind::Pressed:
-    case UiActionKind::Dragged:
-    case UiActionKind::KeyReleased:  break;
+    case UiActionKind::Pressed: {
+        // Pointer down on a text field places the caret.
+        TextField *field = focused_text_field(action.widget);
+        if (field != nullptr) {
+            field->begin_pointer_selection(
+                pointer_offset_for(*field, action.position)
+            );
+        }
+        break;
     }
+    case UiActionKind::Dragged: {
+        // Pointer move with the field captured extends the selection.
+        TextField *field = focused_text_field(action.widget);
+        if (field != nullptr) {
+            field->extend_pointer_selection(
+                pointer_offset_for(*field, action.position)
+            );
+        }
+        break;
+    }
+    case UiActionKind::FocusChanged:
+        // A composition belongs to one field; moving focus away abandons the
+        // draft (its bytes stay in the field as ordinary text).
+        if (!composing_.empty() && action.widget != composing_field_) {
+            composing_.clear();
+            composing_field_ = kNoWidget;
+        }
+        break;
+    case UiActionKind::KeyReleased: break;
+    }
+}
+
+bool AppModel::handle_field_key(const UiAction &action) {
+    TextField *field = focused_text_field(action.widget);
+    if (field == nullptr) {
+        return false;
+    }
+    switch (action.key) {
+    case KeyCode::Backspace:
+        if (action.ctrl) {
+            field->delete_word_backwards();
+        } else {
+            field->backspace();
+        }
+        after_field_edit(field);
+        return true;
+    case KeyCode::Delete:
+        if (action.ctrl) {
+            field->delete_word_forward();
+        } else {
+            field->delete_forward();
+        }
+        after_field_edit(field);
+        return true;
+    case KeyCode::Left:
+        field->move_caret(-1, action.shift, action.ctrl);
+        return true;
+    case KeyCode::Right:
+        field->move_caret(1, action.shift, action.ctrl);
+        return true;
+    case KeyCode::Home: field->move_home(action.shift); return true;
+    case KeyCode::End:  field->move_end(action.shift); return true;
+    case KeyCode::A:
+        if (action.ctrl) {
+            if (!action.repeat) {
+                field->select_all();
+            }
+            return true;
+        }
+        break;
+    case KeyCode::C:
+        if (action.ctrl) {
+            if (!action.repeat) {
+                copy_field_selection(field, false);
+            }
+            return true;
+        }
+        break;
+    case KeyCode::X:
+        if (action.ctrl) {
+            if (!action.repeat) {
+                copy_field_selection(field, true);
+            }
+            return true;
+        }
+        break;
+    case KeyCode::V:
+        if (action.ctrl) {
+            if (!action.repeat) {
+                paste_into_field(field);
+            }
+            return true;
+        }
+        break;
+    default: break;
+    }
+    return false;
+}
+
+void AppModel::after_field_edit(TextField *field) {
+    if (field == nullptr) {
+        return;
+    }
+    if (field == search_field_) {
+        search_query_ = std::string(field->text());
+        page_index_   = 0;
+        clear_feedback();
+        refresh_account_rows();
+    } else {
+        clear_error();
+    }
+}
+
+void AppModel::copy_field_selection(TextField *field, bool cut) {
+    if (field == nullptr) {
+        return;
+    }
+    // Masked fields never put their value on the clipboard, and copying
+    // without a selection is a no-op.
+    if (field->masked() || !field->has_selection()) {
+        return;
+    }
+    if (!clipboard_) {
+        set_feedback("Clipboard is unavailable.", true);
+        return;
+    }
+    const std::string copied(field->selection());
+    clipboard_(copied);
+    if (cut) {
+        field->delete_selection();
+        after_field_edit(field);
+    }
+    set_feedback(cut ? "Cut to clipboard." : "Copied to clipboard.", false);
+}
+
+void AppModel::paste_into_field(TextField *field) {
+    if (field == nullptr) {
+        return;
+    }
+    if (!clipboard_reader_) {
+        set_feedback("Clipboard is unavailable.", true);
+        return;
+    }
+    const std::optional<std::string> text = clipboard_reader_();
+    if (!text.has_value()) {
+        set_feedback("Clipboard is unavailable.", true);
+        return;
+    }
+    // Paste works on masked fields too; insert_text filters control
+    // characters, so clipboard content can never break the single line.
+    field->insert_text(*text);
+    after_field_edit(field);
+}
+
+void AppModel::erase_composition(TextField *field) {
+    composing_field_ = kNoWidget;
+    if (composing_.empty()) {
+        return;
+    }
+    const std::size_t count = composing_.size();
+    composing_.clear();
+    if (field == nullptr) {
+        return;
+    }
+    // The draft sits just before the caret; select it and delete it.
+    const std::size_t start =
+        field->caret() >= count ? field->caret() - count : 0;
+    field->set_selection(start, field->caret());
+    field->delete_selection();
 }
 
 bool AppModel::is_button_id(WidgetId id) const noexcept {
@@ -1187,6 +1473,9 @@ void AppModel::reset_screen_state() noexcept {
     for (Button *&preset : auto_lock_preset_buttons_) {
         preset = nullptr;
     }
+    // The screen's fields are gone, so any IME draft owned by them is too.
+    composing_.clear();
+    composing_field_ = kNoWidget;
     error_message_.clear();
 }
 
@@ -2234,7 +2523,10 @@ TextField *AppModel::configure_text_field(
     float height
 ) {
     field->set_id(id);
+    // Focusable for keyboard input; Draggable so the router captures pointer
+    // presses for caret placement and drag selection.
     field->set_flag(InteractionFlag::Focusable);
+    field->set_flag(InteractionFlag::Draggable);
     field->set_placeholder(placeholder);
     field->set_masked(masked);
     field->set_text_style(vars::TextStyleId::kBodyMd);

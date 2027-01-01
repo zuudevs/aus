@@ -14,10 +14,13 @@
 #include <aus/desktop/ui/widget.hpp>
 #include <aus/desktop/ui/widgets.hpp>
 
+#include <vars/typography.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -144,8 +147,21 @@ public:
     };
 
     /// Platform clipboard writer injected by the host; the model only ever
-    /// passes the current code, never logs or persists it.
+    /// passes the current code or an explicit copy / cut selection, never logs
+    /// or persists it.
     using ClipboardWriter = std::function<void(std::string_view)>;
+
+    /// Platform clipboard reader injected by the host for paste; returns
+    /// `std::nullopt` when the clipboard is unavailable or unreadable.
+    using ClipboardReader = std::function<std::optional<std::string>()>;
+
+    /// Host-provided text measurement (font metrics) used to position the
+    /// caret and selection highlight and to map pointer positions onto code
+    /// point boundaries. Returns the rendered width of `text` in pixels for
+    /// `style`; unset means caret geometry is not drawn and pointer placement
+    /// is ignored.
+    using TextMeasurer =
+        std::function<float(vars::TextStyleId style, std::string_view text)>;
 
     /// Host adapter that opens a save/open file dialog for `request_id`. The
     /// host reports the outcome through `complete_file_dialog`; results with a
@@ -172,6 +188,12 @@ public:
     /// Installs the host file dialog launcher; empty means dialogs are
     /// unavailable and requesting one reports an inline error.
     void set_file_dialog_launcher(FileDialogLauncher launcher);
+    /// Installs the host clipboard reader used by paste; empty (or a reader
+    /// reporting failure) makes paste report an inline error.
+    void set_clipboard_reader(ClipboardReader reader);
+    /// Installs the host text measurer used for caret / selection geometry and
+    /// pointer caret placement; unset disables both.
+    void set_text_measurer(TextMeasurer measurer);
     /// Reports a host dialog outcome. Unknown or stale request ids are ignored.
     void complete_file_dialog(
         std::uint64_t request_id,
@@ -425,12 +447,32 @@ private:
     void reset_backup_state() noexcept;
     void clear_pending_dialog() noexcept;
     void draw_focus_ring(DrawList *draw_list);
+    void draw_text_overlay(DrawList *draw_list);
+    /// X position of the caret for the stored-text byte offset `offset` in
+    /// `field`, or -1 when the text measurer is unset.
+    [[nodiscard]] float
+    caret_x(const TextField &field, std::size_t offset) const;
+    /// Maps a pointer position onto the nearest code point boundary of
+    /// `field`; returns the current caret when measurement is unavailable.
+    [[nodiscard]] std::size_t
+    pointer_offset_for(const TextField &field, Vec2 position) const;
     void process_actions();
     void process_action(const UiAction &action);
     void activate_widget(WidgetId id);
     void handle_row_action(WidgetId id);
     [[nodiscard]] bool is_button_id(WidgetId id) const noexcept;
     TextField *focused_text_field(WidgetId id) const;
+    /// Handles editing keys (caret moves, deletion, clipboard shortcuts) for
+    /// the text field focused by `action`; returns false when the action was
+    /// not a field edit so the caller can apply the default key behavior.
+    bool handle_field_key(const UiAction &action);
+    /// Applies text, copy / cut, and paste to `field`, then refreshes the
+    /// screen state that depends on the value (search query, error clearing).
+    void after_field_edit(TextField *field);
+    void copy_field_selection(TextField *field, bool cut);
+    void paste_into_field(TextField *field);
+    /// Removes the in-progress IME composition from `field`, if any.
+    void erase_composition(TextField *field);
     void sync_focus_state();
     void clear_session_state();
 
@@ -545,6 +587,8 @@ private:
     application::TotpRuntime::WallClock wall_clock_;
     application::TotpRuntime::MonotonicClock monotonic_clock_;
     ClipboardWriter clipboard_;
+    ClipboardReader clipboard_reader_;
+    TextMeasurer text_measurer_;
 
     ScreenArena screen_{kScreenCapacity};
     ResourceArena resources_{kResourceCapacity};
@@ -560,9 +604,14 @@ private:
 
     std::string error_message_;
     std::string feedback_message_;
-    bool feedback_is_error_ = false;
-    float window_width_     = 0.0F;
-    float window_height_    = 0.0F;
+    // In-progress IME composition text; the bytes it contributed sit just
+    // before the caret of `composing_field_` until the composition commits.
+    std::string composing_;
+    bool feedback_is_error_   = false;
+    float window_width_       = 0.0F;
+    float window_height_      = 0.0F;
+    // The field that owns `composing_` (kNoWidget when none is active).
+    WidgetId composing_field_ = kNoWidget;
     FocusRing focus_ring_{};
 
     AccountView view_ = AccountView::List;
