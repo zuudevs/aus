@@ -801,6 +801,47 @@ void test_input_draggable_capture() {
     expect(!saw_activated, "click does not activate draggable field");
 }
 
+void test_input_focus_cleared_on_empty_click() {
+    ui::ScreenArena arena(8192);
+    ui::InteractiveWidget *field =
+        make_button(arena, 50, {0, 0, 100, 40}, ui::InteractionFlag::Focusable);
+    expect(field != nullptr, "focus-drop field allocated");
+    if (field == nullptr) {
+        return;
+    }
+
+    ui::InputRouter router(field);
+    router.focus_next();
+    expect_eq(50u, router.focused(), "field focused");
+    router.commands().clear();
+
+    // Clicking empty space drops focus and announces it, so owners can clean
+    // up focus-scoped state.
+    router.handle(
+        {.kind = ui::InputEvent::Kind::PointerDown, .position = {500, 500}}
+    );
+    expect_eq(ui::kNoWidget, router.focused(), "focus cleared on empty click");
+    bool saw_focus_change = false;
+    ui::UiAction action{};
+    while (router.commands().pop(action)) {
+        if (action.kind == ui::UiActionKind::FocusChanged) {
+            saw_focus_change = true;
+            expect_eq(
+                ui::kNoWidget,
+                action.widget,
+                "FocusChanged carries no widget"
+            );
+        }
+    }
+    expect(saw_focus_change, "FocusChanged emitted when focus is cleared");
+
+    // Clicking empty space again with no focus emits nothing.
+    router.handle(
+        {.kind = ui::InputEvent::Kind::PointerDown, .position = {500, 500}}
+    );
+    expect(router.commands().empty(), "no action when focus already cleared");
+}
+
 void test_input_disabled_state() {
     ui::ScreenArena arena(8192);
     ui::InteractiveWidget *button = make_button(
@@ -1176,6 +1217,7 @@ int main() {
         test_input_modifiers_and_composition();
         test_input_tab_repeat_ignored();
         test_input_draggable_capture();
+        test_input_focus_cleared_on_empty_click();
         test_input_disabled_state();
         test_text_cache();
         test_horizontal_container_layout();

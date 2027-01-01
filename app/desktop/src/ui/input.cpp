@@ -123,7 +123,13 @@ void InputRouter::on_pointer_move(const InputEvent &event) {
 void InputRouter::on_pointer_down(const InputEvent &event) {
     Widget *hit = hit_test(root_, event.position);
     if (hit == nullptr) {
-        focus_widget_ = nullptr;
+        // Clicking empty space drops focus; announce it so owners can clean
+        // up focus-scoped state (an unannounced drop would leave a tracked
+        // IME draft behind).
+        if (focus_widget_ != nullptr) {
+            focus_widget_ = nullptr;
+            commands_.emit(make_action(UiActionKind::FocusChanged, kNoWidget));
+        }
         return;
     }
     const InteractionFlags flags = hit->interaction_flags();

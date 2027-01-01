@@ -1323,6 +1323,30 @@ void test_appmodel_text_composition() {
         model.search_field()->text(),
         "late commit does not duplicate the draft"
     );
+
+    // Clicking outside every widget drops focus and abandons the draft;
+    // refocusing and typing keeps the composed text instead of silently
+    // erasing it with the next keystroke.
+    model.arrange(1024.0F, 720.0F);
+    replace_text(model.search_field(), "base");
+    send_text_editing(model, "draft");
+    send_pointer(
+        model,
+        ui::Vec2{2.0F, 2.0F},
+        ui::InputEvent::Kind::PointerDown
+    );
+    expect_eq(
+        ui::kNoWidget,
+        model.router()->focused(),
+        "focus dropped on the empty-space click"
+    );
+    model.router()->focus(ui::AppModel::kSearchId);
+    send_text(model, "x");
+    expect(
+        std::string(model.search_field()->text()).find("draft") !=
+            std::string::npos,
+        "refocused typing keeps the composed text"
+    );
 }
 
 void test_appmodel_caret_overlay_and_pointer() {
