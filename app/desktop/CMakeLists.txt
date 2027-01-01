@@ -154,6 +154,7 @@ add_library(aus_desktop_ui STATIC
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/draw_list.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/event_loop_measurement.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/input.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/loop_scheduler.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/resources.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/sdl_renderer.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/theme.cpp"

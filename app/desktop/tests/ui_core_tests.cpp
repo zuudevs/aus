@@ -10,6 +10,7 @@
 #include <aus/desktop/ui/event_loop_measurement.hpp>
 #include <aus/desktop/ui/geometry.hpp>
 #include <aus/desktop/ui/input.hpp>
+#include <aus/desktop/ui/loop_scheduler.hpp>
 #include <aus/desktop/ui/resources.hpp>
 #include <aus/desktop/ui/skins.hpp>
 #include <aus/desktop/ui/theme.hpp>
@@ -1328,6 +1329,62 @@ void test_event_loop_measurement_latency_timeout() {
     );
 }
 
+// --- Loop scheduler ---------------------------------------------------------
+
+void test_loop_scheduler() {
+    std::int64_t now = 0;
+    ui::LoopScheduler scheduler([&now] { return now; });
+
+    // The timeout is the distance to the next 1 Hz boundary, always in
+    // [1, kRefreshIntervalMs].
+    now = 0;
+    expect_eq(
+        std::int64_t{1000},
+        scheduler.next_timeout_ms(),
+        "on a boundary waits a full interval"
+    );
+    now = 250;
+    expect_eq(
+        std::int64_t{750},
+        scheduler.next_timeout_ms(),
+        "quarter into the interval waits 750 ms"
+    );
+    now = 999;
+    expect_eq(
+        std::int64_t{1},
+        scheduler.next_timeout_ms(),
+        "just before a boundary waits 1 ms"
+    );
+    now = 1000;
+    expect_eq(
+        std::int64_t{1000},
+        scheduler.next_timeout_ms(),
+        "re-aligns on the next boundary"
+    );
+    now = 1500;
+    expect_eq(
+        std::int64_t{500},
+        scheduler.next_timeout_ms(),
+        "mid interval waits half"
+    );
+    now = 5050;
+    expect_eq(
+        std::int64_t{950},
+        scheduler.next_timeout_ms(),
+        "arbitrary time rounds to the next boundary"
+    );
+
+    // The result never leaves the valid wait range.
+    for (std::int64_t sample = 0; sample < 5000; sample += 137) {
+        now                        = sample;
+        const std::int64_t timeout = scheduler.next_timeout_ms();
+        expect(
+            timeout >= 1 && timeout <= ui::LoopScheduler::kRefreshIntervalMs,
+            "timeout stays within [1, interval]"
+        );
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1360,6 +1417,7 @@ int main() {
         test_account_row_widget();
         test_event_loop_measurement_sequence();
         test_event_loop_measurement_latency_timeout();
+        test_loop_scheduler();
     } catch (...) {
         return 1;
     }
