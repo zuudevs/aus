@@ -193,7 +193,7 @@ int run() {
     application::VaultService vault(store);
     AppModel model(vault, ThemeMode::Light, {}, {}, [](std::string_view text) {
         const std::string owned(text);
-        SDL_SetClipboardText(owned.c_str());
+        return SDL_SetClipboardText(owned.c_str());
     });
 
     // Bridge the model's backup flows to SDL's native file dialogs. The

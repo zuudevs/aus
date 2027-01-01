@@ -148,8 +148,9 @@ public:
 
     /// Platform clipboard writer injected by the host; the model only ever
     /// passes the current code or an explicit copy / cut selection, never logs
-    /// or persists it.
-    using ClipboardWriter = std::function<void(std::string_view)>;
+    /// or persists it. Returns whether the write succeeded; a failed cut
+    /// keeps the selection instead of losing it.
+    using ClipboardWriter = std::function<bool(std::string_view)>;
 
     /// Platform clipboard reader injected by the host for paste; returns
     /// `std::nullopt` when the clipboard is unavailable or unreadable.

@@ -743,7 +743,11 @@ void AppModel::copy_field_selection(TextField *field, bool cut) {
         return;
     }
     const std::string copied(field->selection());
-    clipboard_(copied);
+    if (!clipboard_(copied)) {
+        // A failed write must not lose the selection: keep it and report.
+        set_feedback("Clipboard is unavailable.", true);
+        return;
+    }
     if (cut) {
         field->delete_selection();
         after_field_edit(field);
@@ -1197,7 +1201,10 @@ void AppModel::copy_account_code(std::string_view id) {
         set_feedback("Clipboard is unavailable.", true);
         return;
     }
-    clipboard_(view->code);
+    if (!clipboard_(view->code)) {
+        set_feedback("Clipboard is unavailable.", true);
+        return;
+    }
     set_feedback("Code copied to clipboard.", false);
 }
 

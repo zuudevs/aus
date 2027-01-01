@@ -1016,7 +1016,10 @@ void test_appmodel_clipboard_editing() {
         ui::ThemeMode::Light,
         {},
         {},
-        [&clipboard](std::string_view text) { clipboard.emplace_back(text); }
+        [&clipboard](std::string_view text) {
+            clipboard.emplace_back(text);
+            return true;
+        }
     );
     model.set_clipboard_reader([&paste_source]() -> std::optional<std::string> {
         return paste_source;
@@ -1087,6 +1090,65 @@ void test_appmodel_clipboard_editing() {
         std::string_view("MFRGGZDFMZTWQ2LK"),
         model.secret_field()->text(),
         "masked paste allowed"
+    );
+}
+
+void test_appmodel_clipboard_write_failure() {
+    TempDir dir;
+    app::FileVaultStore store(dir.path("vault.aus"));
+    app::VaultService vault(store);
+    bool write_fails = true;
+    ui::AppModel model(
+        vault,
+        ui::ThemeMode::Light,
+        {},
+        {},
+        [&write_fails](std::string_view) { return !write_fails; }
+    );
+    create_vault(model);
+
+    model.router()->focus(ui::AppModel::kSearchId);
+    send_text(model, "abc");
+    model.search_field()->select_all();
+
+    // A failed cut keeps the selection and reports the failure.
+    send_key(model, ui::KeyCode::X, false, true);
+    expect_eq(3u, model.search_field()->length(), "failed cut keeps the text");
+    expect(
+        model.search_field()->has_selection(),
+        "failed cut keeps the selection"
+    );
+    expect_eq(
+        std::string("Clipboard is unavailable."),
+        model.feedback_message(),
+        "failed cut reports unavailable"
+    );
+
+    // A failed copy reports the failure too.
+    write_fails = false;
+    send_key(model, ui::KeyCode::C, false, true);
+    expect_eq(
+        std::string("Copied to clipboard."),
+        model.feedback_message(),
+        "copy succeeds once the writer works"
+    );
+    write_fails = true;
+    model.search_field()->select_all();
+    send_key(model, ui::KeyCode::X, false, true);
+    expect_eq(
+        3u,
+        model.search_field()->length(),
+        "cut fails again while the writer fails"
+    );
+
+    // Once the writer works, the cut deletes and reports success.
+    write_fails = false;
+    send_key(model, ui::KeyCode::X, false, true);
+    expect_eq(0u, model.search_field()->length(), "successful cut deletes");
+    expect_eq(
+        std::string("Cut to clipboard."),
+        model.feedback_message(),
+        "successful cut reports success"
     );
 }
 
@@ -1280,7 +1342,10 @@ void test_appmodel_account_list_and_crud() {
         ui::ThemeMode::Light,
         [&wall] { return wall.time; },
         [&mono] { return mono.time; },
-        [&clipboard](std::string_view text) { clipboard.emplace_back(text); }
+        [&clipboard](std::string_view text) {
+            clipboard.emplace_back(text);
+            return true;
+        }
     );
     create_vault(model);
     expect(vault.state() == app::VaultState::Unlocked, "vault created");
@@ -1755,7 +1820,10 @@ void test_appmodel_totp_rollover() {
         ui::ThemeMode::Light,
         [&wall] { return wall.time; },
         [&mono] { return mono.time; },
-        [&clipboard](std::string_view text) { clipboard.emplace_back(text); }
+        [&clipboard](std::string_view text) {
+            clipboard.emplace_back(text);
+            return true;
+        }
     );
     create_vault(model);
     add_account_via_ui(model, "GitHub", "alice", "JBSWY3DPEHPK3PXP");
@@ -2133,7 +2201,10 @@ void test_appmodel_keyboard_and_pointer_navigation() {
         ui::ThemeMode::Light,
         {},
         {},
-        [&clipboard](std::string_view text) { clipboard.emplace_back(text); }
+        [&clipboard](std::string_view text) {
+            clipboard.emplace_back(text);
+            return true;
+        }
     );
     create_vault(model);
     expect_eq(
@@ -3218,6 +3289,7 @@ int main() {
         test_appmodel_text_routing();
         test_appmodel_text_selection_routing();
         test_appmodel_clipboard_editing();
+        test_appmodel_clipboard_write_failure();
         test_appmodel_text_composition();
         test_appmodel_caret_overlay_and_pointer();
         test_appmodel_auto_lock();
