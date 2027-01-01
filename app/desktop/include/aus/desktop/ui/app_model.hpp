@@ -605,12 +605,12 @@ private:
 
     std::string error_message_;
     std::string feedback_message_;
-    // In-progress IME composition text; the bytes it contributed sit just
-    // before the caret of `composing_field_` until the composition commits.
+    // In-progress IME composition text owned by `composing_field_`; a later
+    // update or commit replaces or removes it until it commits or cancels.
     std::string composing_;
-    // The caret position right after the draft was inserted. If the caret
-    // moves away, the draft is abandoned instead of being erased from an
-    // unknown position.
+    // End position of the draft as recorded when it was inserted. An update
+    // or commit erases the draft at this position even if the caret moved;
+    // it is only erased while its bytes are still intact there.
     std::size_t composing_end_ = 0;
     bool feedback_is_error_    = false;
     float window_width_        = 0.0F;

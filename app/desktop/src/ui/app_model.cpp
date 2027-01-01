@@ -783,20 +783,25 @@ void AppModel::erase_composition(TextField *field) {
     }
     const std::size_t count = composing_.size();
     const std::size_t end   = composing_end_;
+    const std::string draft(composing_);
     composing_.clear();
     composing_end_ = 0;
     if (field == nullptr) {
         return;
     }
-    // The draft is erased only while it still sits just before the caret.
-    // If the caret moved away (a click or arrow key), the draft stays as
-    // ordinary text rather than risk deleting unrelated bytes.
-    if (field->caret() != end) {
+    // The draft is erased while it is still intact at its recorded position;
+    // an update or commit then replaces it there even when the caret moved
+    // away in the meantime. If the bytes changed (an edit elsewhere), the
+    // draft stays as ordinary text rather than risk deleting unrelated
+    // bytes.
+    if (end < count || field->length() < end) {
         return;
     }
-    const std::size_t start =
-        field->caret() >= count ? field->caret() - count : 0;
-    field->set_selection(start, field->caret());
+    const std::size_t start = end - count;
+    if (field->text().substr(start, count) != draft) {
+        return;
+    }
+    field->set_selection(start, end);
     field->delete_selection();
 }
 

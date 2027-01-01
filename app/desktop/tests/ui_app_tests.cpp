@@ -1244,22 +1244,30 @@ void test_appmodel_text_composition() {
         "existing text intact after cancelled draft"
     );
 
-    // Moving the caret away abandons the draft instead of erasing unrelated
-    // text from an unknown position. The abandoned draft stays put and the
-    // new draft inserts at the moved caret: "keep medraft" with "more" at
-    // index 3 is "kee" + "more" + "p medraft".
+    // Moving the caret during a composition: the next update erases the old
+    // draft at its recorded position and the new draft takes its place — the
+    // composition stays anchored to its own position instead of following
+    // the moved caret: "keep medraft" with "draft" replaced by "more".
     replace_text(model.search_field(), "keep me");
     send_text_editing(model, "draft");         // draft lands at the end
     model.search_field()->set_selection(3, 3); // caret moves into the middle
     send_text_editing(model, "more");
     expect_eq(
-        std::string_view(
-            "kee"
-            "more"
-            "p medraft"
-        ),
+        std::string_view("keep memore"),
         model.search_field()->text(),
-        "caret move abandons the draft"
+        "moved caret keeps the composition anchored"
+    );
+
+    // A commit arriving after the caret moved replaces the draft in place
+    // instead of inserting a duplicate at the moved caret.
+    replace_text(model.search_field(), "keep me");
+    send_text_editing(model, "draft");
+    model.search_field()->set_selection(3, 3);
+    send_text(model, "draft"); // the IME commit for the moved-away draft
+    expect_eq(
+        std::string_view("keep medraft"),
+        model.search_field()->text(),
+        "late commit does not duplicate the draft"
     );
 }
 
