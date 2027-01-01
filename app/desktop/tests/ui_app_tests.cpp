@@ -756,6 +756,28 @@ void test_text_field_selection() {
         "two-byte chars dropped at capacity"
     );
 
+    // A full field never shifts its value when nothing can be inserted.
+    field.clear();
+    std::string full_text;
+    full_text.reserve(ui::TextField::kMaxChars);
+    for (std::size_t index = 0; index < ui::TextField::kMaxChars; ++index) {
+        full_text.push_back(static_cast<char>('0' + (index % 10)));
+    }
+    field.insert_text(full_text);
+    expect_eq(
+        ui::TextField::kMaxChars,
+        field.length(),
+        "field filled to capacity"
+    );
+    field.move_home(false);
+    field.insert_text("abc");
+    expect_eq(
+        full_text,
+        std::string(field.text()),
+        "insert into a full field is a no-op"
+    );
+    expect_eq(0u, field.caret(), "caret unchanged on a full field");
+
     // Code point boundaries and display text.
     field.clear();
     field.insert_text("a\xC3\xA9\xE2\x98\x95"); // 1 + 2 + 3 bytes
@@ -1220,6 +1242,24 @@ void test_appmodel_text_composition() {
         almost_full,
         std::string(model.search_field()->text()),
         "existing text intact after cancelled draft"
+    );
+
+    // Moving the caret away abandons the draft instead of erasing unrelated
+    // text from an unknown position. The abandoned draft stays put and the
+    // new draft inserts at the moved caret: "keep medraft" with "more" at
+    // index 3 is "kee" + "more" + "p medraft".
+    replace_text(model.search_field(), "keep me");
+    send_text_editing(model, "draft");         // draft lands at the end
+    model.search_field()->set_selection(3, 3); // caret moves into the middle
+    send_text_editing(model, "more");
+    expect_eq(
+        std::string_view(
+            "kee"
+            "more"
+            "p medraft"
+        ),
+        model.search_field()->text(),
+        "caret move abandons the draft"
     );
 }
 

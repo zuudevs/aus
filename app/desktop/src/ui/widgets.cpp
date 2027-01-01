@@ -297,10 +297,18 @@ void TextField::insert_text(std::string_view text) {
             --count;
         }
     }
+    if (count == 0) {
+        // Nothing fits (the field is full or the cut removed every byte).
+        // Inserting nothing must not shift the value; a replaced selection
+        // always frees room, so this only happens without one.
+        return;
+    }
     const std::size_t insert_at = caret_;
 
+    // Shift the tail right by the full inserted length to make room; shifting
+    // by one would drop characters for multi-byte inserts.
     for (std::size_t index = length_; index > insert_at; --index) {
-        text_[index] = text_[index - 1];
+        text_[index + count - 1] = text_[index - 1];
     }
     for (std::size_t index = 0; index < count; ++index) {
         text_[insert_at + index] = filtered[index];

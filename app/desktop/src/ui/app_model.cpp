@@ -575,6 +575,7 @@ void AppModel::process_action(const UiAction &action) {
                 );
             }
             composing_field_ = action.widget;
+            composing_end_   = field->caret();
         }
         after_field_edit(field);
         break;
@@ -777,14 +778,22 @@ void AppModel::paste_into_field(TextField *field) {
 void AppModel::erase_composition(TextField *field) {
     composing_field_ = kNoWidget;
     if (composing_.empty()) {
+        composing_end_ = 0;
         return;
     }
     const std::size_t count = composing_.size();
+    const std::size_t end   = composing_end_;
     composing_.clear();
+    composing_end_ = 0;
     if (field == nullptr) {
         return;
     }
-    // The draft sits just before the caret; select it and delete it.
+    // The draft is erased only while it still sits just before the caret.
+    // If the caret moved away (a click or arrow key), the draft stays as
+    // ordinary text rather than risk deleting unrelated bytes.
+    if (field->caret() != end) {
+        return;
+    }
     const std::size_t start =
         field->caret() >= count ? field->caret() - count : 0;
     field->set_selection(start, field->caret());
@@ -1497,6 +1506,7 @@ void AppModel::reset_screen_state() noexcept {
     }
     // The screen's fields are gone, so any IME draft owned by them is too.
     composing_.clear();
+    composing_end_   = 0;
     composing_field_ = kNoWidget;
     error_message_.clear();
 }

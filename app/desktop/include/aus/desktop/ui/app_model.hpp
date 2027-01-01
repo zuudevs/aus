@@ -608,11 +608,15 @@ private:
     // In-progress IME composition text; the bytes it contributed sit just
     // before the caret of `composing_field_` until the composition commits.
     std::string composing_;
-    bool feedback_is_error_   = false;
-    float window_width_       = 0.0F;
-    float window_height_      = 0.0F;
+    // The caret position right after the draft was inserted. If the caret
+    // moves away, the draft is abandoned instead of being erased from an
+    // unknown position.
+    std::size_t composing_end_ = 0;
+    bool feedback_is_error_    = false;
+    float window_width_        = 0.0F;
+    float window_height_       = 0.0F;
     // The field that owns `composing_` (kNoWidget when none is active).
-    WidgetId composing_field_ = kNoWidget;
+    WidgetId composing_field_  = kNoWidget;
     FocusRing focus_ring_{};
 
     AccountView view_ = AccountView::List;
