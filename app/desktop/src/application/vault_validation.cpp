@@ -165,6 +165,12 @@ VaultResult<void> validate_vault_data(const domain::VaultData &data) {
         if (!label_check) {
             return std::unexpected(label_check.error());
         }
+        if (!domain::is_valid_category(account.category)) {
+            return std::unexpected(make_error(
+                VaultErrorCode::InvalidAccountField,
+                "Account category is invalid."
+            ));
+        }
         auto settings_check = validate_totp_settings(account.settings);
         if (!settings_check) {
             return std::unexpected(settings_check.error());

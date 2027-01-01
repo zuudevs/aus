@@ -177,6 +177,7 @@ AccountService::add_account(const AccountInput &input) {
     account.id       = id;
     account.issuer   = input.issuer;
     account.label    = input.label;
+    account.category = input.category;
     account.settings = input.settings;
     account.secret   = std::move(*secret);
     next.accounts.push_back(std::move(account));
@@ -232,9 +233,12 @@ VaultResult<void> AccountService::update_account(
             "Account was not found."
         ));
     }
-    auto &account    = next.accounts[*account_index];
-    account.issuer   = update.issuer;
-    account.label    = update.label;
+    auto &account  = next.accounts[*account_index];
+    account.issuer = update.issuer;
+    account.label  = update.label;
+    if (update.category.has_value()) {
+        account.category = *update.category;
+    }
     account.settings = update.settings;
     if (replacement_secret.has_value()) {
         account.secret = std::move(*replacement_secret);
@@ -296,6 +300,7 @@ AccountService::search_accounts(std::string_view query) const {
                 account.id,
                 account.issuer,
                 account.label,
+                account.category,
                 account.settings,
             }
         );

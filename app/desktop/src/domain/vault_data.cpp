@@ -7,6 +7,7 @@ TotpAccount clone_account(const TotpAccount &account) {
     copy.id       = account.id;
     copy.issuer   = account.issuer;
     copy.label    = account.label;
+    copy.category = account.category;
     copy.settings = account.settings;
     copy.secret   = account.secret.clone();
     return copy;

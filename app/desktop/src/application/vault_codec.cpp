@@ -125,6 +125,35 @@ parse_algorithm(const yyjson_val *value) {
     return std::unexpected(codec_error("Account algorithm is not supported."));
 }
 
+const char *category_name(domain::AccountCategory category) noexcept {
+    switch (category) {
+    case domain::AccountCategory::Work:     return "WORK";
+    case domain::AccountCategory::Finance:  return "FINANCE";
+    case domain::AccountCategory::Personal: return "PERSONAL";
+    }
+    return "";
+}
+
+std::expected<domain::AccountCategory, VaultError>
+parse_category(const yyjson_val *value) {
+    if (!yyjson_is_str(value)) {
+        return std::unexpected(
+            codec_error("Account category must be a string.")
+        );
+    }
+    const std::string_view name(yyjson_get_str(value), yyjson_get_len(value));
+    if (name == "WORK") {
+        return domain::AccountCategory::Work;
+    }
+    if (name == "FINANCE") {
+        return domain::AccountCategory::Finance;
+    }
+    if (name == "PERSONAL") {
+        return domain::AccountCategory::Personal;
+    }
+    return std::unexpected(codec_error("Account category is not supported."));
+}
+
 std::size_t
 encode_base64(std::span<const std::uint8_t> bytes, std::span<char> out) {
     if (bytes.empty()) {
@@ -286,6 +315,9 @@ serialize_vault_data(const domain::VaultData &data) {
                 codec_error("Account TOTP settings are invalid.")
             );
         }
+        if (!domain::is_valid_category(account.category)) {
+            return std::unexpected(codec_error("Account category is invalid."));
+        }
 
         yyjson_mut_val *item = yyjson_mut_arr_add_obj(doc.get(), accounts);
         if (item == nullptr) {
@@ -316,6 +348,12 @@ serialize_vault_data(const domain::VaultData &data) {
                             "label",
                             account.label.data(),
                             account.label.size()
+                        ) &&
+                        yyjson_mut_obj_add_str(
+                            doc.get(),
+                            item,
+                            "category",
+                            category_name(account.category)
                         ) &&
                         yyjson_mut_obj_add_strncpy(
                             doc.get(),
@@ -458,6 +496,18 @@ deserialize_vault_data(std::span<const std::uint8_t> payload) {
             return std::unexpected(
                 codec_error("Account text field is invalid.")
             );
+        }
+
+        // The category is optional: payloads written before categories existed
+        // omit it, and those accounts keep the default category. A present but
+        // unrecognized category is rejected as corruption.
+        if (const yyjson_val *category_value = yyjson_obj_get(item, "category");
+            category_value != nullptr) {
+            auto category = parse_category(category_value);
+            if (!category) {
+                return std::unexpected(category.error());
+            }
+            account.category = *category;
         }
 
         auto algorithm = parse_algorithm(yyjson_obj_get(item, "algorithm"));

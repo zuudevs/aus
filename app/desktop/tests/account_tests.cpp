@@ -1471,6 +1471,120 @@ void test_account_service() {
     }
 }
 
+void test_account_category() {
+    TempDir dir;
+    const fs::path path = dir.path("vault.aus");
+    app::FileVaultStore store(path);
+    app::VaultService vault(store);
+    app::AccountService accounts(vault);
+
+    expect(
+        vault.create("category-master-pass", {}).has_value(),
+        "create vault for category tests"
+    );
+
+    // An account added with an explicit category stores that category.
+    app::AccountInput finance_input = make_input({
+        "Finance Co",
+        "billing@finance.co",
+        "jbsw y3dp ehpk 3pxp",
+        make_settings(domain::TotpAlgorithm::Sha1, 30, 6),
+    });
+    finance_input.category          = domain::AccountCategory::Finance;
+    auto added_finance              = accounts.add_account(finance_input);
+    expect(added_finance.has_value(), "add account with a Finance category");
+    const std::string finance_id =
+        added_finance ? *added_finance : std::string{};
+
+    // An account added without a category gets the default.
+    auto added_default = accounts.add_account(make_input({
+        "Default Co",
+        "default@example.com",
+        "jbsw y3dp ehpk 3pxp",
+        make_settings(domain::TotpAlgorithm::Sha1, 30, 6),
+    }));
+    expect(added_default.has_value(), "add account with the default category");
+    const std::string default_id =
+        added_default ? *added_default : std::string{};
+
+    const auto *stored = vault.data();
+    expect(
+        stored != nullptr && stored->accounts.size() == 2,
+        "two accounts stored"
+    );
+    if (stored != nullptr && stored->accounts.size() == 2) {
+        for (const auto &account : stored->accounts) {
+            if (account.id == finance_id) {
+                expect(
+                    account.category == domain::AccountCategory::Finance,
+                    "stored account carries its category"
+                );
+            } else if (account.id == default_id) {
+                expect(
+                    account.category == domain::kDefaultAccountCategory,
+                    "account without a category defaults"
+                );
+            }
+        }
+    }
+
+    // Updating with a category changes it; updating without one keeps it.
+    app::AccountUpdate to_work;
+    to_work.issuer   = "Finance Co";
+    to_work.label    = "billing@finance.co";
+    to_work.category = domain::AccountCategory::Work;
+    to_work.settings = make_settings(domain::TotpAlgorithm::Sha1, 30, 6);
+    expect(
+        accounts.update_account(finance_id, to_work).has_value(),
+        "update account category"
+    );
+
+    app::AccountUpdate keep_category;
+    keep_category.issuer   = "Finance Co";
+    keep_category.label    = "billing@finance.co";
+    keep_category.settings = make_settings(domain::TotpAlgorithm::Sha1, 30, 6);
+    expect(
+        accounts.update_account(finance_id, keep_category).has_value(),
+        "update account without touching its category"
+    );
+
+    const auto *after = vault.data();
+    if (after != nullptr) {
+        for (const auto &account : after->accounts) {
+            if (account.id == finance_id) {
+                expect(
+                    account.category == domain::AccountCategory::Work,
+                    "category update applies and an omitted category is kept"
+                );
+            }
+        }
+    }
+
+    // Search summaries carry the category.
+    auto summaries = accounts.search_accounts();
+    expect(summaries.has_value(), "search returns summaries");
+    if (summaries) {
+        bool saw_finance = false;
+        bool saw_default = false;
+        for (const auto &summary : *summaries) {
+            if (summary.id == finance_id) {
+                saw_finance = true;
+                expect(
+                    summary.category == domain::AccountCategory::Work,
+                    "summary carries the updated category"
+                );
+            } else if (summary.id == default_id) {
+                saw_default = true;
+                expect(
+                    summary.category == domain::kDefaultAccountCategory,
+                    "summary carries the default category"
+                );
+            }
+        }
+        expect(saw_finance && saw_default, "both accounts searched");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1479,6 +1593,7 @@ int main() {
         test_generate_totp_vectors();
         test_totp_runtime();
         test_account_service();
+        test_account_category();
     } catch (...) {
         return 1;
     }

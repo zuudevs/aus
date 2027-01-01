@@ -14,6 +14,7 @@ namespace aus::desktop::application {
 struct AccountInput {
     std::string issuer;
     std::string label;
+    domain::AccountCategory category{domain::kDefaultAccountCategory};
     std::string secret_base32;
     domain::TotpSettings settings{};
 };
@@ -21,6 +22,8 @@ struct AccountInput {
 struct AccountUpdate {
     std::string issuer;
     std::string label;
+    /// When nullopt, the account keeps its existing category.
+    std::optional<domain::AccountCategory> category;
     /// When omitted, the existing secret is kept unchanged.
     std::optional<std::string> secret_base32;
     domain::TotpSettings settings{};
@@ -31,6 +34,7 @@ struct AccountSummary {
     std::string id;
     std::string issuer;
     std::string label;
+    domain::AccountCategory category{domain::kDefaultAccountCategory};
     domain::TotpSettings settings{};
 };
 
