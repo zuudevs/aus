@@ -332,11 +332,28 @@ int run() {
     // harness, and a wake the file-dialog thread posts so the loop drains its
     // result instead of staying blocked in SDL_WaitEventTimeout.
     const Uint32 user_event_base = SDL_RegisterEvents(2);
+    if (user_event_base == 0 && measuring) {
+        // Measurement mode cannot deliver latency probes without a valid probe
+        // event; fail instead of exiting successfully with missing samples.
+        std::fprintf(stderr, "SDL could not allocate event types.\n");
+        renderer.shutdown();
+        SDL_DestroyRenderer(sdl);
+        SDL_DestroyWindow(window);
+        TTF_Quit();
+        SDL_Quit();
+        return 1;
+    }
     const SDL_EventType measure_event =
         static_cast<SDL_EventType>(user_event_base);
     const SDL_EventType dialog_wake_event =
         static_cast<SDL_EventType>(user_event_base + 1);
-    g_dialog_wake_event.store(user_event_base + 1, std::memory_order_relaxed);
+    // A zero base means allocation failed (only possible outside measurement
+    // mode here): leave the wake event unset so the dialog callback posts no
+    // wake and results drain on the next loop wake instead.
+    g_dialog_wake_event.store(
+        user_event_base == 0 ? 0 : user_event_base + 1,
+        std::memory_order_relaxed
+    );
 
     // Measurement mode: a synthetic user event carries the latency probe so
     // the loop can correlate an injection with the frame that follows it.
