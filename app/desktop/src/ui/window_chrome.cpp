@@ -4,22 +4,31 @@ namespace aus::desktop::ui {
 
 namespace {
 
-/// SDL hit-test callback: forwards the window point and current pixel size to
-/// the pure classifier. Runs on the main thread during window event processing
-/// and must not allocate.
+/// SDL hit-test callback: forwards the window-coordinate point and size to the
+/// pure classifier. Runs on the main thread during window event processing and
+/// must not allocate.
 SDL_HitTestResult SDLCALL
 chrome_hit_test(SDL_Window *window, const SDL_Point *point, void *data) {
     const auto *query = static_cast<const WindowChromeQuery *>(data);
     if (query == nullptr || point == nullptr) {
         return SDL_HITTEST_NORMAL;
     }
-    int pixel_width  = 0;
-    int pixel_height = 0;
-    SDL_GetWindowSizeInPixels(window, &pixel_width, &pixel_height);
+    // The hit-test area is in window coordinates, the same space as the model's
+    // layout and pointer events; pixel dimensions would mismatch on displays
+    // where the window-coordinate and pixel sizes differ.
+    int window_width  = 0;
+    int window_height = 0;
+    if (!SDL_GetWindowSize(window, &window_width, &window_height) ||
+        window_width <= 0 || window_height <= 0) {
+        return SDL_HITTEST_NORMAL;
+    }
     return classify_window_hit(
         *query,
         Vec2{static_cast<float>(point->x), static_cast<float>(point->y)},
-        Vec2{static_cast<float>(pixel_width), static_cast<float>(pixel_height)}
+        Vec2{
+            static_cast<float>(window_width),
+            static_cast<float>(window_height)
+        }
     );
 }
 

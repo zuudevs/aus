@@ -116,6 +116,50 @@ void test_window_hit_classification() {
     );
 }
 
+void test_window_hit_window_coordinates() {
+    // A 512x360 window on a 2x display has a 1024x720 drawable, but SDL's
+    // hit-test area, pointer events, and the model layout are all in window
+    // coordinates. Classifying against the pixel size would put the right and
+    // bottom resize bands outside the reachable point range.
+    constexpr ui::Vec2 kWindowSize{512.0F, 360.0F};
+    ui::Rect control{476.0F, 10.0F, 36.0F, 36.0F};
+
+    ui::WindowChromeQuery query{};
+    query.top_bar_height   = 56.0F;
+    query.resize_border    = 8.0F;
+    query.is_control_point = &control_rect_hit;
+    query.control_context  = &control;
+
+    auto classify = [&query, kWindowSize](float x, float y) {
+        return ui::classify_window_hit(query, ui::Vec2{x, y}, kWindowSize);
+    };
+
+    expect(
+        classify(490.0F, 28.0F) == SDL_HITTEST_NORMAL,
+        "window-coordinate control stays clickable at 2x density"
+    );
+    expect(
+        classify(250.0F, 28.0F) == SDL_HITTEST_DRAGGABLE,
+        "window-coordinate top bar drags at 2x density"
+    );
+    expect(
+        classify(511.0F, 200.0F) == SDL_HITTEST_RESIZE_RIGHT,
+        "right resize band uses the window-coordinate width"
+    );
+    expect(
+        classify(250.0F, 359.0F) == SDL_HITTEST_RESIZE_BOTTOM,
+        "bottom resize band uses the window-coordinate height"
+    );
+    expect(
+        classify(511.0F, 359.0F) == SDL_HITTEST_RESIZE_BOTTOMRIGHT,
+        "bottom-right corner uses window coordinates"
+    );
+    expect(
+        classify(250.0F, 56.0F) == SDL_HITTEST_NORMAL,
+        "below the top bar stays client area at 2x density"
+    );
+}
+
 } // namespace
 
 int main() {
@@ -152,5 +196,6 @@ int main() {
     );
 
     test_window_hit_classification();
+    test_window_hit_window_coordinates();
     return g_failures == 0 ? 0 : 1;
 }

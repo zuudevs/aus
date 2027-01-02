@@ -11,22 +11,23 @@ namespace aus::desktop::ui {
 /// thread during window event processing — for as long as hit-testing is
 /// enabled. The callback must stay allocation-free.
 struct WindowChromeQuery {
-    /// Height of the draggable top-bar strip, in window pixels.
+    /// Height of the draggable top-bar strip, in window coordinates.
     float top_bar_height                                = 0.0F;
-    /// Thickness of the resizable edge band, in window pixels.
+    /// Thickness of the resizable edge band, in window coordinates.
     float resize_border                                 = 8.0F;
-    /// Returns true when `point` (window / client coordinates) lands on a
-    /// top-bar control that must stay clickable rather than draggable.
+    /// Returns true when `point` (window coordinates) lands on a top-bar
+    /// control that must stay clickable rather than draggable.
     bool (*is_control_point)(void *context, Vec2 point) = nullptr;
     /// Opaque context handed to `is_control_point`.
     void *control_context                               = nullptr;
 };
 
-/// Classifies `point` (window / client coordinates) for borderless
-/// hit-testing: top-bar controls stay normal so they remain clickable, the
-/// resizable edge band takes precedence over the drag strip, and the rest of
-/// the top bar drags the window. Pure and allocation-free so the SDL callback
-/// can call it directly; exposed for tests.
+/// Classifies `point` for borderless hit-testing: top-bar controls stay normal
+/// so they remain clickable, the resizable edge band takes precedence over the
+/// drag strip, and the rest of the top bar drags the window. `point` and
+/// `window_size` are both in window coordinates, the same space as the model
+/// layout and pointer events. Pure and allocation-free so the SDL callback can
+/// call it directly; exposed for tests.
 [[nodiscard]] SDL_HitTestResult classify_window_hit(
     const WindowChromeQuery &query,
     Vec2 point,

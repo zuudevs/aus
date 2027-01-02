@@ -283,7 +283,7 @@ private:
 /// ids and maps their activation to window commands.
 class TopBar : public Widget {
 public:
-    /// Strip height in UI pixels (the prototype's `h-14` header).
+    /// Strip height in window coordinates (the prototype's `h-14` header).
     static constexpr float kHeight = 56.0F;
 
     TopBar() = default;

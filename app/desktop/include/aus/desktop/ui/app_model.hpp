@@ -310,8 +310,9 @@ public:
     [[nodiscard]] Container *root() const noexcept { return root_; }
     [[nodiscard]] InputRouter *router() const noexcept { return router_.get(); }
 
-    /// Height of the window chrome top bar strip in UI pixels. The host uses
-    /// it to place the borderless window's draggable / resizable regions.
+    /// Height of the window chrome top bar strip in window coordinates. The
+    /// model lays out in these coordinates and the host uses this value to
+    /// place the borderless window's draggable / resizable regions.
     [[nodiscard]] static constexpr float top_bar_height() noexcept {
         return TopBar::kHeight;
     }

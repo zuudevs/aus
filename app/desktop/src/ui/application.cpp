@@ -322,8 +322,9 @@ int run() {
     });
 
     // Borderless chrome: the top bar drags the window, the edges resize it,
-    // and the top bar's controls stay clickable. The query and the model both
-    // outlive the window, so the hit-test callback's reads stay valid.
+    // and the top bar's controls stay clickable. Hit-testing geometry is in
+    // window coordinates, the same space the model lays out in. The query and
+    // the model both outlive the window, so the callback's reads stay valid.
     WindowChromeQuery chrome_query{};
     chrome_query.top_bar_height   = AppModel::top_bar_height();
     chrome_query.resize_border    = 8.0F;
@@ -538,12 +539,32 @@ int run() {
     // measurement harness the frame was presented (it ignores this unless a
     // latency probe is pending).
     auto render_frame = [&](double delta_time) {
-        int output_width  = kWindowWidth;
-        int output_height = kWindowHeight;
-        SDL_GetCurrentRenderOutputSize(sdl, &output_width, &output_height);
+        int window_width  = kWindowWidth;
+        int window_height = kWindowHeight;
+        SDL_GetWindowSize(window, &window_width, &window_height);
+        if (window_width <= 0 || window_height <= 0) {
+            window_width  = kWindowWidth;
+            window_height = kWindowHeight;
+        }
+        int output_width  = window_width;
+        int output_height = window_height;
+        SDL_GetRenderOutputSize(sdl, &output_width, &output_height);
+        if (output_width <= 0 || output_height <= 0) {
+            output_width  = window_width;
+            output_height = window_height;
+        }
+        // The model lays out in window coordinates, matching pointer events
+        // and window hit-testing; scale drawing to the renderer's output
+        // pixels, which differ on high-pixel-density displays.
+        SDL_SetRenderScale(
+            sdl,
+            static_cast<float>(output_width) / static_cast<float>(window_width),
+            static_cast<float>(output_height) /
+                static_cast<float>(window_height)
+        );
         model.arrange(
-            static_cast<float>(output_width),
-            static_cast<float>(output_height)
+            static_cast<float>(window_width),
+            static_cast<float>(window_height)
         );
 
         frame_arena.reset();
