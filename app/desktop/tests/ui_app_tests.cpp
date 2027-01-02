@@ -3505,6 +3505,18 @@ void test_appmodel_top_bar() {
         !model.lock_button()->enabled(),
         "lock disabled while the vault does not exist"
     );
+    const ui::Skin &lock_normal =
+        model.lock_button()->skins().resolve(ui::VisualState::Normal);
+    const ui::Skin &lock_disabled =
+        model.lock_button()->skins().resolve(ui::VisualState::Disabled);
+    expect(
+        lock_disabled.foreground != lock_normal.foreground,
+        "disabled lock icon is visibly muted"
+    );
+    expect(
+        lock_disabled.background.alpha == 0,
+        "disabled lock keeps the transparent icon-button background"
+    );
     expect(model.minimize_button() != nullptr, "minimize control present");
     expect(model.close_button() != nullptr, "close control present");
 

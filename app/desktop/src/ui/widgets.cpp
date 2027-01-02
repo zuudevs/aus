@@ -1032,7 +1032,10 @@ void TopBar::configure_controls() {
 
         Skin disabled;
         disabled.background    = Color{0, 0, 0, 0};
-        disabled.foreground    = theme_.on_surface_variant;
+        // Keep the transparent icon-button shape but dim the glyph to the
+        // muted outline role so a disabled control (the lock while the vault
+        // is locked) reads as unavailable instead of matching its enabled skin.
+        disabled.foreground    = theme_.outline;
         disabled.corner_radius = kTopBarButtonRadius;
         button.skins().set(VisualState::Disabled, disabled);
     };
