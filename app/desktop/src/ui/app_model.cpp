@@ -361,11 +361,13 @@ void AppModel::arrange(float window_width, float window_height) {
     const Vec2 measured = root_->measure(LayoutConstraints{card_width, -1.0F});
     const float card_x  = std::max(margin, (window_width - card_width) / 2.0F);
     // Center the card in the area below the top bar (or the whole window when
-    // the chrome is unavailable).
+    // the chrome is unavailable). When the card nearly fills that area, split
+    // the remaining space evenly instead of forcing a margin that would push
+    // the bottom edge past the window.
     const float top     = top_bar_ != nullptr ? TopBar::kHeight : 0.0F;
     const float available = std::max(0.0F, window_height - top);
-    const float card_y =
-        std::max(top + margin, top + (available - measured.y) / 2.0F);
+    const float free      = available - measured.y;
+    const float card_y    = top + (free > 0.0F ? free / 2.0F : 0.0F);
     root_->arrange(Rect{card_x, card_y, card_width, measured.y});
     sync_focus_state();
 }

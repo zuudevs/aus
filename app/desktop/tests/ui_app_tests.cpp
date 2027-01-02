@@ -2774,16 +2774,20 @@ void test_appmodel_theme_and_window_fit() {
     }
     if (model.root() != nullptr) {
         const ui::Rect card = model.root()->bounds();
-        // The card sits below the 56px top bar and fits the min width. A
-        // three-row card is taller than the 424px left under the top bar at
-        // 480, so its bottom edge overflows the min window until the
-        // scrollable account list lands (stage 4 of #19); the default 1024x720
-        // window fits comfortably.
+        // The card sits below the 56px top bar and still fits the 480px
+        // minimum height: collapsed empty labels leave room for all rows and
+        // the footer.
         expect(
             card.y >= ui::AppModel::top_bar_height(),
             "three-row card starts below the top bar"
         );
+        expect(card.bottom() <= 480.0F, "three-row card fits min height");
         expect(card.x >= 0.0F && card.right() <= 640.0F, "card fits min width");
+        expect(
+            model.row(2) != nullptr &&
+                model.row(2)->bounds().bottom() <= 480.0F,
+            "last row stays reachable at min height"
+        );
     }
 
     // 1280x1024 centers the list card and fits.
