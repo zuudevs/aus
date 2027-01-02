@@ -42,6 +42,14 @@ enum class FileDialogResultKind : std::uint8_t {
     Failed,
 };
 
+/// Window-level command the model requests from the host, which owns the
+/// native window. The top bar's minimize and close controls emit these; theme
+/// switching and vault locking stay model-side and never reach the host.
+enum class WindowControlCommand : std::uint8_t {
+    Minimize,
+    Close,
+};
+
 struct FileDialogResult {
     FileDialogResultKind kind{FileDialogResultKind::Cancelled};
     std::string path;
@@ -112,6 +120,10 @@ public:
     static constexpr WidgetId kAutoLock30MinId = 63;
     static constexpr WidgetId kAutoLockNeverId = 64;
 
+    // Window chrome (borderless top bar) controls.
+    static constexpr WidgetId kMinimizeId = 70;
+    static constexpr WidgetId kCloseId    = 71;
+
     /// Row action ids occupy `kRowActionBase + slot * kRowActionsPerRow +
     /// action` for the bounded visible row slots.
     static constexpr WidgetId kRowActionBase    = 100;
@@ -170,6 +182,11 @@ public:
     using FileDialogLauncher =
         std::function<void(std::uint64_t request_id, FileDialogKind kind)>;
 
+    /// Host adapter that performs window-level commands (minimize, close) on
+    /// the native window. Empty means window controls are inert.
+    using WindowControlHandler =
+        std::function<void(WindowControlCommand command)>;
+
     explicit AppModel(
         application::VaultService &vault,
         ThemeMode mode                                 = ThemeMode::Light,
@@ -189,6 +206,9 @@ public:
     /// Installs the host file dialog launcher; empty means dialogs are
     /// unavailable and requesting one reports an inline error.
     void set_file_dialog_launcher(FileDialogLauncher launcher);
+    /// Installs the host window-control handler (minimize, close); empty leaves
+    /// the top bar's window controls inert.
+    void set_window_control_handler(WindowControlHandler handler);
     /// Installs the host clipboard reader used by paste; empty (or a reader
     /// reporting failure) makes paste report an inline error.
     void set_clipboard_reader(ClipboardReader reader);
@@ -290,6 +310,17 @@ public:
     [[nodiscard]] Container *root() const noexcept { return root_; }
     [[nodiscard]] InputRouter *router() const noexcept { return router_.get(); }
 
+    /// Height of the window chrome top bar strip in window coordinates. The
+    /// model lays out in these coordinates and the host uses this value to
+    /// place the borderless window's draggable / resizable regions.
+    [[nodiscard]] static constexpr float top_bar_height() noexcept {
+        return TopBar::kHeight;
+    }
+    /// True when `point` (window / client coordinates) lands on a top bar
+    /// control, so the host's window drag hit-testing keeps it clickable
+    /// instead of draggable.
+    [[nodiscard]] bool is_top_bar_control(Vec2 point) const noexcept;
+
     // List screen accessors.
     [[nodiscard]] TextField *search_field() const noexcept {
         return search_field_;
@@ -368,6 +399,13 @@ public:
     [[nodiscard]] Button *theme_button() const noexcept {
         return theme_button_;
     }
+    // Window chrome controls live in the top bar.
+    [[nodiscard]] Button *minimize_button() const noexcept {
+        return top_bar_ != nullptr ? top_bar_->minimize_button() : nullptr;
+    }
+    [[nodiscard]] Button *close_button() const noexcept {
+        return top_bar_ != nullptr ? top_bar_->close_button() : nullptr;
+    }
     [[nodiscard]] Button *auto_lock_button() const noexcept {
         return auto_lock_button_;
     }
@@ -440,6 +478,9 @@ private:
 
     void rebuild_screen();
     void reset_screen_state() noexcept;
+    /// Builds the persistent window chrome (top bar + shell) that wraps the
+    /// current screen; called at the end of `rebuild_screen`.
+    void build_window_chrome();
     void build_create_screen();
     void build_unlock_screen();
     void build_account_list_screen();
@@ -603,6 +644,10 @@ private:
     ResourceArena resources_{kResourceCapacity};
     std::unique_ptr<InputRouter> router_;
 
+    /// Window chrome: the top bar strip and the shell that wraps it around the
+    /// current screen card. The input router is rooted at `shell_`.
+    TopBar *top_bar_           = nullptr;
+    WindowShell *shell_        = nullptr;
     Container *root_           = nullptr;
     Label *title_label_        = nullptr;
     TextField *password_field_ = nullptr;
@@ -672,6 +717,7 @@ private:
     std::string backup_path_;
     domain::SecureBytes backup_password_;
     FileDialogLauncher file_dialog_launcher_;
+    WindowControlHandler window_control_handler_;
     std::uint64_t next_file_dialog_id_ = 1;
     std::uint64_t pending_dialog_id_   = 0;
     FileDialogKind pending_dialog_kind_{FileDialogKind::SaveBackup};

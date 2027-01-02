@@ -396,6 +396,47 @@ void test_container_layout_and_draw() {
     expect_eq(1u, list.size(), "container draws child backgrounds");
 }
 
+void test_container_collapses_zero_height_children() {
+    ui::ScreenArena arena(8192);
+
+    ui::Container *root      = arena.make<ui::Container>();
+    ui::StaticWidget *header = arena.make<ui::StaticWidget>();
+    ui::StaticWidget *empty  = arena.make<ui::StaticWidget>();
+    ui::StaticWidget *footer = arena.make<ui::StaticWidget>();
+    expect(
+        root != nullptr && header != nullptr && empty != nullptr &&
+            footer != nullptr,
+        "collapse widgets allocated"
+    );
+    if (root == nullptr || header == nullptr || empty == nullptr ||
+        footer == nullptr) {
+        return;
+    }
+
+    header->set_preferred_size({100.0F, 20.0F});
+    empty->set_preferred_size({100.0F, 0.0F});
+    footer->set_preferred_size({100.0F, 20.0F});
+    root->set_padding(10.0F);
+    root->set_gap(8.0F);
+    root->add_child(header);
+    root->add_child(empty);
+    root->add_child(footer);
+
+    // Two visible 20px children plus one 8px gap and 10px padding on both
+    // sides; the zero-height child must not add another gap.
+    const ui::Vec2 measured = root->measure({-1.0F, -1.0F});
+    expect_eq(68.0F, measured.y, "zero-height child reserves no gap");
+    root->arrange({0.0F, 0.0F, 100.0F, 68.0F});
+    expect_eq(10.0F, header->bounds().y, "first visible child after padding");
+    expect_eq(30.0F, empty->bounds().y, "zero-height child stays collapsed");
+    expect_eq(0.0F, empty->bounds().height, "zero-height child keeps height 0");
+    expect_eq(
+        38.0F,
+        footer->bounds().y,
+        "next visible child skips no extra gap"
+    );
+}
+
 void test_interactive_widget_skin_draw() {
     ui::ScreenArena arena(4096);
     ui::InteractiveWidget *widget = arena.make<ui::InteractiveWidget>();
@@ -1399,6 +1440,7 @@ int main() {
         test_draw_list_emission();
         test_draw_batcher();
         test_container_layout_and_draw();
+        test_container_collapses_zero_height_children();
         test_interactive_widget_skin_draw();
         test_input_hover_press_activate();
         test_input_drag();

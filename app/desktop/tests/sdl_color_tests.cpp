@@ -1,8 +1,9 @@
-// Tests for the Color -> SDL conversion specializations used at the renderer
-// boundary. This target links SDL3 directly; the renderer-independent UI test
-// targets stay SDL-free.
+// Tests for the SDL boundary helpers: Color -> SDL conversion specializations
+// and borderless window hit-test classification. This target links SDL3
+// directly; the renderer-independent UI test targets stay SDL-free.
 
 #include "sdl_color.hpp"
+#include "window_chrome.hpp"
 
 #include <cstdio>
 #include <string_view>
@@ -26,6 +27,138 @@ void expect(bool condition, std::string_view message) {
 }
 
 constexpr ui::Color kSample{0x12, 0x34, 0x56, 0x78};
+
+bool control_rect_hit(void *context, ui::Vec2 point) {
+    const auto *rect = static_cast<const ui::Rect *>(context);
+    return rect != nullptr && rect->contains(point);
+}
+
+void test_window_hit_classification() {
+    constexpr ui::Vec2 kWindow{1024.0F, 720.0F};
+    ui::Rect control{972.0F, 10.0F, 36.0F, 36.0F};
+
+    ui::WindowChromeQuery query{};
+    query.top_bar_height   = 56.0F;
+    query.resize_border    = 8.0F;
+    query.is_control_point = &control_rect_hit;
+    query.control_context  = &control;
+
+    auto classify = [&query, kWindow](float x, float y) {
+        return ui::classify_window_hit(query, ui::Vec2{x, y}, kWindow);
+    };
+
+    // Top bar: controls stay clickable, everything else drags.
+    expect(
+        classify(990.0F, 28.0F) == SDL_HITTEST_NORMAL,
+        "top bar control stays clickable"
+    );
+    expect(
+        classify(500.0F, 28.0F) == SDL_HITTEST_DRAGGABLE,
+        "top bar strip drags"
+    );
+    expect(
+        classify(500.0F, 56.0F) == SDL_HITTEST_NORMAL,
+        "below the top bar is client area"
+    );
+    expect(
+        classify(500.0F, 9.0F) == SDL_HITTEST_DRAGGABLE,
+        "drag strip starts past the top resize band"
+    );
+
+    // Edge band wins over the drag strip.
+    expect(
+        classify(500.0F, 8.0F) == SDL_HITTEST_RESIZE_TOP,
+        "top edge band wins over drag strip"
+    );
+    expect(
+        classify(2.0F, 300.0F) == SDL_HITTEST_RESIZE_LEFT,
+        "left edge resizes"
+    );
+    expect(
+        classify(1022.0F, 300.0F) == SDL_HITTEST_RESIZE_RIGHT,
+        "right edge resizes"
+    );
+    expect(
+        classify(500.0F, 715.0F) == SDL_HITTEST_RESIZE_BOTTOM,
+        "bottom edge resizes"
+    );
+    expect(
+        classify(2.0F, 2.0F) == SDL_HITTEST_RESIZE_TOPLEFT,
+        "top-left corner resizes"
+    );
+    expect(
+        classify(1022.0F, 2.0F) == SDL_HITTEST_RESIZE_TOPRIGHT,
+        "top-right corner resizes"
+    );
+    expect(
+        classify(2.0F, 718.0F) == SDL_HITTEST_RESIZE_BOTTOMLEFT,
+        "bottom-left corner resizes"
+    );
+    expect(
+        classify(1022.0F, 718.0F) == SDL_HITTEST_RESIZE_BOTTOMRIGHT,
+        "bottom-right corner resizes"
+    );
+
+    // A control overlapping an edge still wins so it remains clickable.
+    ui::Rect corner_control{0.0F, 0.0F, 10.0F, 10.0F};
+    query.control_context = &corner_control;
+    expect(
+        classify(5.0F, 5.0F) == SDL_HITTEST_NORMAL,
+        "control wins over resize edge"
+    );
+
+    // Missing control query still classifies by geometry.
+    query.is_control_point = nullptr;
+    query.control_context  = nullptr;
+    expect(
+        classify(500.0F, 28.0F) == SDL_HITTEST_DRAGGABLE,
+        "classification works without a control query"
+    );
+}
+
+void test_window_hit_window_coordinates() {
+    // A 512x360 window on a 2x display has a 1024x720 drawable, but SDL's
+    // hit-test area, pointer events, and the model layout are all in window
+    // coordinates. Classifying against the pixel size would put the right and
+    // bottom resize bands outside the reachable point range.
+    constexpr ui::Vec2 kWindowSize{512.0F, 360.0F};
+    ui::Rect control{476.0F, 10.0F, 36.0F, 36.0F};
+
+    ui::WindowChromeQuery query{};
+    query.top_bar_height   = 56.0F;
+    query.resize_border    = 8.0F;
+    query.is_control_point = &control_rect_hit;
+    query.control_context  = &control;
+
+    auto classify = [&query, kWindowSize](float x, float y) {
+        return ui::classify_window_hit(query, ui::Vec2{x, y}, kWindowSize);
+    };
+
+    expect(
+        classify(490.0F, 28.0F) == SDL_HITTEST_NORMAL,
+        "window-coordinate control stays clickable at 2x density"
+    );
+    expect(
+        classify(250.0F, 28.0F) == SDL_HITTEST_DRAGGABLE,
+        "window-coordinate top bar drags at 2x density"
+    );
+    expect(
+        classify(511.0F, 200.0F) == SDL_HITTEST_RESIZE_RIGHT,
+        "right resize band uses the window-coordinate width"
+    );
+    expect(
+        classify(250.0F, 359.0F) == SDL_HITTEST_RESIZE_BOTTOM,
+        "bottom resize band uses the window-coordinate height"
+    );
+    expect(
+        classify(511.0F, 359.0F) == SDL_HITTEST_RESIZE_BOTTOMRIGHT,
+        "bottom-right corner uses window coordinates"
+    );
+    expect(
+        classify(250.0F, 56.0F) == SDL_HITTEST_NORMAL,
+        "below the top bar stays client area at 2x density"
+    );
+}
 
 } // namespace
 
@@ -61,5 +194,8 @@ int main() {
             kClear.a == 0.0F,
         "zero maps to 0.0"
     );
+
+    test_window_hit_classification();
+    test_window_hit_window_coordinates();
     return g_failures == 0 ? 0 : 1;
 }

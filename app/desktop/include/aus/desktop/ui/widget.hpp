@@ -282,15 +282,21 @@ public:
             constraints.max_height >= 0.0F
                 ? constraints.max_height - 2.0F * padding_
                 : -1.0F;
+        std::size_t visible_count = 0;
         for (std::size_t index = 0; index < child_count_; ++index) {
             const Vec2 child_size = children_[index]->measure(
                 LayoutConstraints{available_width, available_height}
             );
-            max_width     = std::max(max_width, child_size.x);
-            total_height += child_size.y;
+            max_width = std::max(max_width, child_size.x);
+            // A zero-height child (for example an empty inline message) is
+            // not visible, so it must not reserve space or a gap.
+            if (child_size.y > 0.0F) {
+                total_height += child_size.y;
+                ++visible_count;
+            }
         }
-        if (child_count_ > 1) {
-            total_height += gap_ * static_cast<float>(child_count_ - 1);
+        if (visible_count > 1) {
+            total_height += gap_ * static_cast<float>(visible_count - 1);
         }
         return clamp_size(
             Vec2{max_width + 2.0F * padding_, total_height + 2.0F * padding_},
@@ -304,15 +310,22 @@ public:
         const float content_width  = bounds.width - 2.0F * padding_;
         const float content_height = bounds.height - 2.0F * padding_;
         float cursor_y             = bounds.y + padding_;
+        bool has_visible_child     = false;
         for (std::size_t index = 0; index < child_count_; ++index) {
             Widget *child         = children_[index];
             const Vec2 child_size = child->measure(
                 LayoutConstraints{content_width, content_height}
             );
+            if (child_size.y > 0.0F) {
+                if (has_visible_child) {
+                    cursor_y += gap_;
+                }
+                has_visible_child = true;
+            }
             child->arrange(
                 Rect{content_x, cursor_y, content_width, child_size.y}
             );
-            cursor_y += child_size.y + gap_;
+            cursor_y += child_size.y;
         }
     }
 

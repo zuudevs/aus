@@ -69,6 +69,20 @@ def _set_element_pos(elem: ET.Element, dx: float, dy: float) -> None:
     elif tag == "circle":
         elem.set("cx", format_number(float(elem.get("cx", "0")) + dx))
         elem.set("cy", format_number(float(elem.get("cy", "0")) + dy))
+    elif tag == "g":
+        transform = elem.get("transform", "")
+        match = re.match(
+            r"translate\(\s*([-+0-9.eE]+)[,\s]+([-+0-9.eE]+)\s*\)(.*)",
+            transform,
+        )
+        if match is None:
+            raise ValueError(f"group is missing a leading translate(): {transform!r}")
+        tx = float(match.group(1)) + dx
+        ty = float(match.group(2)) + dy
+        elem.set(
+            "transform",
+            f"translate({format_number(tx)} {format_number(ty)}){match.group(3)}",
+        )
 
 
 @dataclass
@@ -236,15 +250,42 @@ def _strip_namespaces(elem: ET.Element) -> None:
 
 
 def load_local_icon(path: Path, size: int, fill: str) -> ET.Element:
+    """Flattens a vendored icon into an atlas-positioned group.
+
+    SDL_image's SVG rasterizer ignores ``x``/``y`` and ``viewBox`` on nested
+    ``<svg>`` elements (and takes its output size from the first nested one),
+    so each icon is emitted as a ``<g>`` with an explicit translate/scale that
+    maps its viewBox onto a ``size`` x ``size`` cell. The leading
+    ``translate()`` is what ``Component.translate`` adjusts later.
+    """
     svg = ET.fromstring(path.read_bytes())
     _strip_namespaces(svg)
-    svg.set("x", "0")
-    svg.set("y", "0")
-    svg.set("width", str(size))
-    svg.set("height", str(size))
-    for path_elem in svg.findall(".//path"):
+    view_box = svg.get("viewBox")
+    if view_box is None:
+        raise ValueError(f"{path}: missing viewBox")
+    parts = [float(value) for value in view_box.replace(",", " ").split()]
+    if len(parts) != 4 or parts[2] <= 0 or parts[3] <= 0:
+        raise ValueError(f"{path}: invalid viewBox {view_box!r}")
+    min_x, min_y, box_width, box_height = parts
+    scale = size / box_width
+    if abs(box_height * scale - size) > 1e-6:
+        raise ValueError(f"{path}: non-square viewBox is not supported")
+
+    group = ET.Element(
+        "g",
+        attrib={
+            "transform": (
+                f"translate({format_number(-min_x * scale)} "
+                f"{format_number(-min_y * scale)}) "
+                f"scale({format_number(scale)})"
+            )
+        },
+    )
+    for child in list(svg):
+        group.append(child)
+    for path_elem in group.iter("path"):
         path_elem.set("fill", fill)
-    return svg
+    return group
 
 
 def make_rounded_rects(

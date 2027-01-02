@@ -8,6 +8,7 @@
 #include <aus/desktop/version.hpp>
 
 #include "sdl_renderer.hpp"
+#include "window_chrome.hpp"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_dialog.h>
@@ -162,6 +163,14 @@ void SDLCALL backup_dialog_callback(
     }
 }
 
+/// Bridges the borderless-window hit-test callback to the model's top-bar
+/// control query, so the window's controls stay clickable while the rest of
+/// the top bar drags. Runs on the main thread; reads only.
+bool model_is_top_bar_control(void *context, aus::desktop::ui::Vec2 point) {
+    auto *model = static_cast<aus::desktop::ui::AppModel *>(context);
+    return model != nullptr && model->is_top_bar_control(point);
+}
+
 } // namespace
 
 namespace aus::desktop::ui {
@@ -183,7 +192,9 @@ int run() {
             AUS_DESKTOP_APP_NAME,
             kWindowWidth,
             kWindowHeight,
-            SDL_WINDOW_RESIZABLE,
+            // Borderless: the app paints its own top bar; drag / resize / snap
+            // come from the SDL hit-test chrome installed below.
+            SDL_WINDOW_RESIZABLE | SDL_WINDOW_BORDERLESS,
             &window,
             &sdl
         )) {
@@ -294,6 +305,41 @@ int run() {
             }
         }
     );
+
+    // Window controls are executed by the host, which owns the native window:
+    // minimize calls SDL directly; close posts a quit event that stops the
+    // loop on its next drain.
+    model.set_window_control_handler([window](WindowControlCommand command) {
+        switch (command) {
+        case WindowControlCommand::Minimize: SDL_MinimizeWindow(window); break;
+        case WindowControlCommand::Close:    {
+            SDL_Event quit{};
+            quit.type = SDL_EVENT_QUIT;
+            SDL_PushEvent(&quit);
+            break;
+        }
+        }
+    });
+
+    // Borderless chrome: the top bar drags the window, the edges resize it,
+    // and the top bar's controls stay clickable. Hit-testing geometry is in
+    // window coordinates, the same space the model lays out in. The query and
+    // the model both outlive the window, so the callback's reads stay valid.
+    WindowChromeQuery chrome_query{};
+    chrome_query.top_bar_height   = AppModel::top_bar_height();
+    chrome_query.resize_border    = 8.0F;
+    chrome_query.is_control_point = &model_is_top_bar_control;
+    chrome_query.control_context  = &model;
+    if (!enable_borderless_chrome(window, &chrome_query)) {
+        // Without hit-test support the borderless window could not be dragged
+        // or resized, so restore the native frame and keep it usable.
+        std::fprintf(
+            stderr,
+            "Warning: window hit-testing is unavailable; keeping the native "
+            "window frame.\n"
+        );
+        SDL_SetWindowBordered(window, true);
+    }
 
     SdlRenderer renderer;
     if (!renderer.init(sdl, asset_base)) {
@@ -493,12 +539,32 @@ int run() {
     // measurement harness the frame was presented (it ignores this unless a
     // latency probe is pending).
     auto render_frame = [&](double delta_time) {
-        int output_width  = kWindowWidth;
-        int output_height = kWindowHeight;
-        SDL_GetCurrentRenderOutputSize(sdl, &output_width, &output_height);
+        int window_width  = kWindowWidth;
+        int window_height = kWindowHeight;
+        SDL_GetWindowSize(window, &window_width, &window_height);
+        if (window_width <= 0 || window_height <= 0) {
+            window_width  = kWindowWidth;
+            window_height = kWindowHeight;
+        }
+        int output_width  = window_width;
+        int output_height = window_height;
+        SDL_GetRenderOutputSize(sdl, &output_width, &output_height);
+        if (output_width <= 0 || output_height <= 0) {
+            output_width  = window_width;
+            output_height = window_height;
+        }
+        // The model lays out in window coordinates, matching pointer events
+        // and window hit-testing; scale drawing to the renderer's output
+        // pixels, which differ on high-pixel-density displays.
+        SDL_SetRenderScale(
+            sdl,
+            static_cast<float>(output_width) / static_cast<float>(window_width),
+            static_cast<float>(output_height) /
+                static_cast<float>(window_height)
+        );
         model.arrange(
-            static_cast<float>(output_width),
-            static_cast<float>(output_height)
+            static_cast<float>(window_width),
+            static_cast<float>(window_height)
         );
 
         frame_arena.reset();
@@ -585,6 +651,7 @@ int run() {
 
     renderer.shutdown();
     SDL_DestroyRenderer(sdl);
+    disable_borderless_chrome(window);
     SDL_DestroyWindow(window);
     TTF_Quit();
     SDL_Quit();
