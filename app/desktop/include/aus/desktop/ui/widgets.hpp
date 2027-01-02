@@ -41,12 +41,18 @@ private:
     TextAlign align_ = TextAlign::Left;
 };
 
-/// A pressable, focusable button with a centered label. The app maps the
-/// button's `WidgetId` to an action; pressing it emits an `Activated` action
-/// through the router's command queue.
+/// A pressable, focusable button with a centered label or icon. The app maps
+/// the button's `WidgetId` to an action; pressing it emits an `Activated`
+/// action through the router's command queue.
+///
+/// A button shows either a text label or, when an icon is set, a centered
+/// atlas glyph tinted with the resolved skin's foreground. Icon buttons back
+/// the borderless window's top-bar controls (theme, lock, minimize, close).
 class Button : public InteractiveWidget {
 public:
     static constexpr std::size_t kMaxChars = 64;
+    /// Icon side as a fraction of the button's shorter side.
+    static constexpr float kIconSizeRatio  = 0.5F;
 
     void draw(const DrawContext &context) const override;
 
@@ -57,11 +63,23 @@ public:
     void set_text_style(vars::TextStyleId style) noexcept {
         text_style_ = style;
     }
+    /// Draws `icon` centered instead of the label, tinted with the resolved
+    /// skin's foreground. Takes precedence over the label while set.
+    void set_icon(vars::MaterialId icon) noexcept {
+        icon_     = icon;
+        has_icon_ = true;
+    }
+    /// Returns the button to label rendering.
+    void clear_icon() noexcept { has_icon_ = false; }
+    [[nodiscard]] bool has_icon() const noexcept { return has_icon_; }
+    [[nodiscard]] vars::MaterialId icon() const noexcept { return icon_; }
 
 private:
     char label_[kMaxChars]{};
     std::size_t label_length_ = 0;
     vars::TextStyleId text_style_{};
+    vars::MaterialId icon_{};
+    bool has_icon_ = false;
 };
 
 /// A single-line text field with optional masking (for passwords), a
@@ -253,6 +271,143 @@ private:
     Theme theme_{};
     Button buttons_[3]{};
     Widget *action_views_[3]{};
+};
+
+/// The borderless window's title bar: the app logo and name, a local-only
+/// status chip, and the theme, lock, minimize, and close controls.
+///
+/// It paints a fixed-height strip (logo tile, title, chip, dividers, and a
+/// bottom hairline) and hosts the four controls as real `Button`s exposed
+/// through `children_span`, so the input router hit-tests, focuses, and
+/// activates them like any other widget. The owner assigns the control widget
+/// ids and maps their activation to window commands.
+class TopBar : public Widget {
+public:
+    /// Strip height in UI pixels (the prototype's `h-14` header).
+    static constexpr float kHeight = 56.0F;
+
+    TopBar() = default;
+
+    Vec2 measure(const LayoutConstraints &constraints) override;
+    void arrange(Rect bounds) override;
+    void update(const UpdateContext &context) override { (void)context; }
+    void draw(const DrawContext &context) const override;
+    std::span<Widget *> children_span() noexcept override;
+
+    void set_theme(const Theme &theme) noexcept { theme_ = theme; }
+    /// Glyph for the theme toggle: the mode a press switches to (dark_mode in
+    /// light mode, light_mode in dark mode).
+    void set_theme_icon(vars::MaterialId icon) noexcept { theme_icon_ = icon; }
+    void set_app_title(std::string_view title) noexcept;
+    void set_status_text(std::string_view text) noexcept;
+    /// Applies theme-derived skins, icons, flags, and sizes to the four
+    /// controls; call after the setters and before assigning widget ids.
+    void configure_controls();
+    void set_lock_enabled(bool enabled) noexcept {
+        if (lock_button_ != nullptr) {
+            lock_button_->set_enabled(enabled);
+        }
+    }
+
+    [[nodiscard]] Button *theme_button() const noexcept {
+        return theme_button_;
+    }
+    [[nodiscard]] Button *lock_button() const noexcept { return lock_button_; }
+    [[nodiscard]] Button *minimize_button() const noexcept {
+        return minimize_button_;
+    }
+    [[nodiscard]] Button *close_button() const noexcept {
+        return close_button_;
+    }
+    /// True when `point` lands on one of the four controls, so window drag
+    /// hit-testing can keep them clickable instead of draggable.
+    [[nodiscard]] bool is_control(Vec2 point) const noexcept;
+
+private:
+    static constexpr std::size_t kMaxTitleChars  = 32;
+    static constexpr std::size_t kMaxStatusChars = 48;
+
+    Theme theme_{};
+    vars::MaterialId theme_icon_{};
+    char title_[kMaxTitleChars]{};
+    std::size_t title_length_ = 0;
+    char status_[kMaxStatusChars]{};
+    std::size_t status_length_ = 0;
+    Button *theme_button_      = nullptr;
+    Button *lock_button_       = nullptr;
+    Button *minimize_button_   = nullptr;
+    Button *close_button_      = nullptr;
+    Button controls_[4]{};
+    /// Stable `Widget*` views of the controls for `children_span`.
+    Widget *control_views_[4]{};
+    /// Control bounds cached at arrange time for `is_control`.
+    Rect control_rects_[4]{};
+    /// Chrome geometry cached at arrange time and reused by `draw`.
+    Rect logo_rect_{};
+    Rect title_rect_{};
+    Rect chip_rect_{};
+    Rect chip_icon_rect_{};
+    Rect chip_text_rect_{};
+    Rect divider_rect_{};
+};
+
+/// Structural wrapper owning the window chrome layout: a fixed-height top bar
+/// strip above a centered content card. The input router is rooted here so the
+/// top bar controls and the screen content are hit-tested together.
+///
+/// `AppModel` drives the child layout (the card centering needs the model's
+/// width and margin policy), so the shell only tracks its own bounds — the
+/// full window — and delegates per-frame updates. It paints nothing itself;
+/// `AppModel::draw` paints the window, top bar, and card backgrounds.
+class WindowShell : public Widget {
+public:
+    void set_top_bar(Widget *widget) noexcept {
+        top_bar_ = widget;
+        refresh_children();
+    }
+    void set_content(Widget *widget) noexcept {
+        content_ = widget;
+        refresh_children();
+    }
+
+    Vec2 measure(const LayoutConstraints &constraints) override {
+        return clamp_size(
+            Vec2{constraints.max_width, constraints.max_height},
+            constraints
+        );
+    }
+    /// Records the full-window bounds (the router hit-tests against them) but
+    /// leaves child layout to the owner.
+    void arrange(Rect bounds) override { bounds_ = bounds; }
+    void update(const UpdateContext &context) override {
+        if (top_bar_ != nullptr) {
+            top_bar_->update(context);
+        }
+        if (content_ != nullptr) {
+            content_->update(context);
+        }
+    }
+    void draw(const DrawContext &context) const override { (void)context; }
+    std::span<Widget *> children_span() noexcept override {
+        return {children_, child_count_};
+    }
+
+private:
+    void refresh_children() noexcept {
+        std::size_t count = 0;
+        if (top_bar_ != nullptr) {
+            children_[count++] = top_bar_;
+        }
+        if (content_ != nullptr) {
+            children_[count++] = content_;
+        }
+        child_count_ = count;
+    }
+
+    Widget *top_bar_ = nullptr;
+    Widget *content_ = nullptr;
+    Widget *children_[2]{};
+    std::size_t child_count_ = 0;
 };
 
 } // namespace aus::desktop::ui

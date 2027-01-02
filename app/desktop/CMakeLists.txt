@@ -159,6 +159,7 @@ add_library(aus_desktop_ui STATIC
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/sdl_renderer.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/theme.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/widgets.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ui/window_chrome.cpp"
 )
 
 add_dependencies(aus_desktop_ui aus_desktop_codegen)
@@ -283,8 +284,9 @@ if(AUS_BUILD_TESTS)
 	aus_desktop_copy_runtime_dlls(aus_desktop_ui_app_tests)
 	add_test(NAME desktop.ui.app COMMAND aus_desktop_ui_app_tests)
 
-	# Color -> SDL conversion specializations live at the renderer boundary;
-	# this is the one UI test target that links SDL3 directly.
+	# Color -> SDL conversion specializations and borderless window hit-test
+	# classification live at the SDL boundary; this is the one UI test target
+	# that links SDL3 directly.
 	add_executable(aus_desktop_sdl_color_tests
 		"${CMAKE_CURRENT_SOURCE_DIR}/tests/sdl_color_tests.cpp"
 	)

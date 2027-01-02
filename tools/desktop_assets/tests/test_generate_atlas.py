@@ -104,6 +104,25 @@ class AtlasGenerateTests(unittest.TestCase):
             for path_elem in svg_root.iter(f"{namespace}path"):
                 self.assertEqual(path_elem.get("fill"), "#ffffff")
 
+            # Icons are flattened into transformed groups: SDL_image's SVG
+            # rasterizer ignores nested <svg> placement and viewBox.
+            self.assertEqual(
+                [child for child in svg_root if child.tag == f"{namespace}svg"],
+                [],
+            )
+            icon_groups = [
+                child for child in svg_root if child.tag == f"{namespace}g"
+            ]
+            self.assertEqual(len(icon_groups), 2)
+            for group in icon_groups:
+                transform = group.get("transform", "")
+                self.assertRegex(
+                    transform,
+                    r"^translate\(-?[0-9.]+ -?[0-9.]+\) scale\(0\.1\)$",
+                )
+                self.assertEqual(len(list(group)), 1)
+                self.assertEqual(group[0].tag, f"{namespace}path")
+
             xs = [
                 float(child.get("x", "0"))
                 for child in svg_root
@@ -111,6 +130,30 @@ class AtlasGenerateTests(unittest.TestCase):
             ]
             self.assertTrue(xs)
             self.assertTrue(all(x >= 0 for x in xs))
+
+    def test_icon_group_translates_with_its_cell(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            icon = root / "add.svg"
+            icon.write_text(ICON_SVG, encoding="utf-8")
+            group = generate_atlas.load_local_icon(icon, 96, "#ffffff")
+            self.assertEqual(
+                group.get("transform"),
+                "translate(0 96) scale(0.1)",
+            )
+            # Component.translate moves the group by shifting the leading
+            # translate, leaving the scale untouched.
+            component = generate_atlas.Component(
+                name="icon_add",
+                element=group,
+                w=96,
+                h=96,
+            )
+            component.translate(200, 310)
+            self.assertEqual(
+                group.get("transform"),
+                "translate(200 406) scale(0.1)",
+            )
 
     def test_icon_order_and_count_match_header(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

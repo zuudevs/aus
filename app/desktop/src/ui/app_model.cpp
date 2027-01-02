@@ -249,6 +249,14 @@ void AppModel::set_file_dialog_launcher(FileDialogLauncher launcher) {
     file_dialog_launcher_ = std::move(launcher);
 }
 
+void AppModel::set_window_control_handler(WindowControlHandler handler) {
+    window_control_handler_ = std::move(handler);
+}
+
+bool AppModel::is_top_bar_control(Vec2 point) const noexcept {
+    return top_bar_ != nullptr && top_bar_->is_control(point);
+}
+
 void AppModel::set_clipboard_reader(ClipboardReader reader) {
     clipboard_reader_ = std::move(reader);
 }
@@ -337,6 +345,14 @@ void AppModel::arrange(float window_width, float window_height) {
     if (root_ == nullptr) {
         return;
     }
+    // The shell spans the whole window so the router hit-tests the top bar and
+    // the card together; AppModel owns the child layout.
+    if (shell_ != nullptr) {
+        shell_->arrange(Rect{0.0F, 0.0F, window_width, window_height});
+    }
+    if (top_bar_ != nullptr) {
+        top_bar_->arrange(Rect{0.0F, 0.0F, window_width, TopBar::kHeight});
+    }
     const float margin     = window_margin();
     const float card_width = std::min(
         card_max_width(),
@@ -344,7 +360,12 @@ void AppModel::arrange(float window_width, float window_height) {
     );
     const Vec2 measured = root_->measure(LayoutConstraints{card_width, -1.0F});
     const float card_x  = std::max(margin, (window_width - card_width) / 2.0F);
-    const float card_y  = std::max(margin, (window_height - measured.y) / 2.0F);
+    // Center the card in the area below the top bar (or the whole window when
+    // the chrome is unavailable).
+    const float top     = top_bar_ != nullptr ? TopBar::kHeight : 0.0F;
+    const float available = std::max(0.0F, window_height - top);
+    const float card_y =
+        std::max(top + margin, top + (available - measured.y) / 2.0F);
     root_->arrange(Rect{card_x, card_y, card_width, measured.y});
     sync_focus_state();
 }
@@ -367,6 +388,11 @@ void AppModel::draw(DrawList *draw_list) {
         Rect{0.0F, 0.0F, window_width_, window_height_},
         theme_.background
     );
+    const DrawContext context{draw_list, &resources_};
+    // The top bar paints its own surface, hairline, logo, chip, and controls.
+    if (top_bar_ != nullptr) {
+        top_bar_->draw(context);
+    }
     if (root_ == nullptr) {
         return;
     }
@@ -375,7 +401,6 @@ void AppModel::draw(DrawList *draw_list) {
         theme_.surface_container,
         kCardCornerRadius
     );
-    const DrawContext context{draw_list, &resources_};
     root_->draw(context);
     draw_text_overlay(draw_list);
     draw_focus_ring(draw_list);
@@ -389,7 +414,11 @@ void AppModel::draw_focus_ring(DrawList *draw_list) {
     if (focused == kNoWidget) {
         return;
     }
-    const Widget *focused_widget = find_widget(root_, focused);
+    // Search from the router's root (the shell) so top-bar controls receive a
+    // focus ring just like screen widgets.
+    Widget *search_root = shell_ != nullptr ? static_cast<Widget *>(shell_)
+                                            : static_cast<Widget *>(root_);
+    const Widget *focused_widget = find_widget(search_root, focused);
     if (focused_widget == nullptr) {
         return;
     }
@@ -849,6 +878,8 @@ bool AppModel::is_button_id(WidgetId id) const noexcept {
     case kDeleteCancelId:
     case kBackupId:
     case kThemeId:
+    case kMinimizeId:
+    case kCloseId:
     case kAutoLockId:
     case kBackupExportId:
     case kBackupImportId:
@@ -878,19 +909,31 @@ bool AppModel::is_button_id(WidgetId id) const noexcept {
 
 void AppModel::activate_widget(WidgetId id) {
     switch (id) {
-    case kPrimaryId:            submit_primary(); break;
-    case kLockId:               lock_vault(); break;
-    case kAddAccountId:         open_add_account(); break;
-    case kPrevPageId:           change_page(-1); break;
-    case kNextPageId:           change_page(1); break;
-    case kRevealSecretId:       toggle_secret_reveal(); break;
-    case kAlgorithmId:          cycle_algorithm(); break;
-    case kSaveId:               submit_account_form(); break;
-    case kFormCancelId:         cancel_form(); break;
-    case kDeleteConfirmId:      confirm_delete(); break;
-    case kDeleteCancelId:       cancel_form(); break;
-    case kBackupId:             open_backup(); break;
-    case kThemeId:              toggle_theme(); break;
+    case kPrimaryId:       submit_primary(); break;
+    case kLockId:          lock_vault(); break;
+    case kAddAccountId:    open_add_account(); break;
+    case kPrevPageId:      change_page(-1); break;
+    case kNextPageId:      change_page(1); break;
+    case kRevealSecretId:  toggle_secret_reveal(); break;
+    case kAlgorithmId:     cycle_algorithm(); break;
+    case kSaveId:          submit_account_form(); break;
+    case kFormCancelId:    cancel_form(); break;
+    case kDeleteConfirmId: confirm_delete(); break;
+    case kDeleteCancelId:  cancel_form(); break;
+    case kBackupId:        open_backup(); break;
+    case kThemeId:         toggle_theme(); break;
+    case kMinimizeId:
+    case kCloseId:         {
+        // Window controls are executed by the host, which owns the native
+        // window; the model only requests them.
+        const WindowControlCommand command =
+            id == kMinimizeId ? WindowControlCommand::Minimize
+                              : WindowControlCommand::Close;
+        if (window_control_handler_) {
+            window_control_handler_(command);
+        }
+        break;
+    }
     case kAutoLockId:           open_auto_lock_settings(); break;
     case kBackupExportId:       request_backup_export(); break;
     case kBackupImportId:       request_backup_import(); break;
@@ -1488,6 +1531,8 @@ void AppModel::refresh_auto_lock_controls() {
 // --- Screen construction --------------------------------------------------
 
 void AppModel::reset_screen_state() noexcept {
+    top_bar_            = nullptr;
+    shell_              = nullptr;
     root_               = nullptr;
     title_label_        = nullptr;
     password_field_     = nullptr;
@@ -1560,6 +1605,45 @@ void AppModel::clear_session_state() {
     reset_backup_state();
 }
 
+void AppModel::build_window_chrome() {
+    top_bar_ = screen_.make<TopBar>();
+    if (top_bar_ == nullptr) {
+        return;
+    }
+    top_bar_->set_theme(theme_);
+    // The toggle shows the mode a press switches to, matching the prototype.
+    top_bar_->set_theme_icon(
+        mode_ == ThemeMode::Light ? vars::MaterialId::kIconDarkMode
+                                  : vars::MaterialId::kIconLightMode
+    );
+    top_bar_->set_app_title("Aus");
+    top_bar_->set_status_text("Saved locally");
+    top_bar_->configure_controls();
+
+    if (top_bar_->theme_button() != nullptr) {
+        top_bar_->theme_button()->set_id(kThemeId);
+        theme_button_ = top_bar_->theme_button();
+    }
+    if (top_bar_->lock_button() != nullptr) {
+        top_bar_->lock_button()->set_id(kLockId);
+        lock_button_ = top_bar_->lock_button();
+        // Nothing to lock until the vault is unlocked.
+        lock_button_->set_enabled(vault_.unlocked());
+    }
+    if (top_bar_->minimize_button() != nullptr) {
+        top_bar_->minimize_button()->set_id(kMinimizeId);
+    }
+    if (top_bar_->close_button() != nullptr) {
+        top_bar_->close_button()->set_id(kCloseId);
+    }
+
+    shell_ = screen_.make<WindowShell>();
+    if (shell_ != nullptr) {
+        shell_->set_top_bar(top_bar_);
+        shell_->set_content(root_);
+    }
+}
+
 void AppModel::rebuild_screen() {
     screen_.reset();
     reset_screen_state();
@@ -1600,9 +1684,13 @@ void AppModel::rebuild_screen() {
         break;
     }
 
-    router_ = std::make_unique<InputRouter>(
-        root_ != nullptr ? static_cast<Widget *>(root_) : nullptr
-    );
+    // Wrap the freshly built screen in the persistent window chrome so the top
+    // bar is present (and hit-testable) on every screen.
+    build_window_chrome();
+
+    Widget *router_root = shell_ != nullptr ? static_cast<Widget *>(shell_)
+                                            : static_cast<Widget *>(root_);
+    router_             = std::make_unique<InputRouter>(router_root);
     if (vault_.unlocked()) {
         switch (view_) {
         case AccountView::List:
@@ -1750,28 +1838,13 @@ void AppModel::build_account_list_screen() {
             kListTitleHeight,
             ButtonKind::Secondary
         );
-        // The theme button labels the mode it will switch TO.
-        theme_button_ = add_horizontal_button(
-            header,
-            kThemeId,
-            mode_ == ThemeMode::Light ? "Dark" : "Light",
-            56.0F,
-            kListTitleHeight,
-            ButtonKind::Secondary
-        );
+        // Theme and lock live in the window top bar now; the list header keeps
+        // the vault-level actions until the list screen is reworked (stage 4).
         auto_lock_button_ = add_horizontal_button(
             header,
             kAutoLockId,
             "Auto-lock",
             84.0F,
-            kListTitleHeight,
-            ButtonKind::Secondary
-        );
-        lock_button_ = add_horizontal_button(
-            header,
-            kLockId,
-            "Lock",
-            64.0F,
             kListTitleHeight,
             ButtonKind::Secondary
         );

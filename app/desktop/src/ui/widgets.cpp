@@ -2,6 +2,7 @@
 
 #include <aus/desktop/ui/draw_list.hpp>
 
+#include <algorithm>
 #include <cstring>
 
 namespace aus::desktop::ui {
@@ -175,9 +176,22 @@ void Label::set_text(std::string_view text) noexcept {
 
 void Button::draw(const DrawContext &context) const {
     InteractiveWidget::draw(context);
-    if (context.draw_list != nullptr && label_length_ > 0) {
-        const VisualState effective = enabled_ ? state_ : VisualState::Disabled;
-        const Skin &skin            = skins_.resolve(effective);
+    if (context.draw_list == nullptr) {
+        return;
+    }
+    const VisualState effective = enabled_ ? state_ : VisualState::Disabled;
+    const Skin &skin            = skins_.resolve(effective);
+    if (has_icon_) {
+        const float size =
+            std::min(bounds_.width, bounds_.height) * kIconSizeRatio;
+        const Rect icon_rect{
+            bounds_.x + (bounds_.width - size) / 2.0F,
+            bounds_.y + (bounds_.height - size) / 2.0F,
+            size,
+            size
+        };
+        context.draw_list->add_icon(icon_rect, icon_, skin.foreground);
+    } else if (label_length_ > 0) {
         context.draw_list->add_text(
             bounds_,
             text_style_,
@@ -735,6 +749,306 @@ void AccountRow::set_progress_permille(
     std::uint32_t progress_permille
 ) noexcept {
     progress_permille_ = progress_permille > 999U ? 999U : progress_permille;
+}
+
+// --- TopBar -----------------------------------------------------------------
+
+namespace {
+
+/// Top-bar chrome geometry, in UI pixels, mirroring the desktop prototype's
+/// `h-14` header. Kept as file-local constants so `arrange` and `draw` agree.
+constexpr float kTopBarLeftPad       = 16.0F;
+constexpr float kTopBarRightPad      = 16.0F;
+constexpr float kTopBarLogoSize      = 28.0F;
+constexpr float kTopBarLogoRadius    = 8.0F;
+constexpr float kTopBarLogoIcon      = 16.0F;
+constexpr float kTopBarLogoGap       = 8.0F;
+constexpr float kTopBarTitleWidth    = 44.0F;
+constexpr float kTopBarTitleHeight   = 28.0F;
+constexpr float kTopBarTitleGap      = 16.0F;
+constexpr float kTopBarChipWidth     = 128.0F;
+constexpr float kTopBarChipHeight    = 24.0F;
+constexpr float kTopBarChipRadius    = 12.0F;
+constexpr float kTopBarChipPadX      = 10.0F;
+constexpr float kTopBarChipIcon      = 14.0F;
+constexpr float kTopBarChipGap       = 6.0F;
+constexpr float kTopBarButtonSize    = 36.0F;
+constexpr float kTopBarButtonGap     = 4.0F;
+constexpr float kTopBarButtonRadius  = 8.0F;
+constexpr float kTopBarDividerWidth  = 1.0F;
+constexpr float kTopBarDividerHeight = 16.0F;
+constexpr float kTopBarDividerGap    = 4.0F;
+
+/// Copies up to `capacity - 1` bytes of `text` into `dest`, NUL-terminating.
+std::size_t copy_top_bar_text(
+    char *dest,
+    std::size_t capacity,
+    std::string_view text
+) noexcept {
+    const std::size_t count =
+        text.size() < capacity - 1 ? text.size() : capacity - 1;
+    for (std::size_t index = 0; index < count; ++index) {
+        dest[index] = text[index];
+    }
+    dest[count] = '\0';
+    return count;
+}
+
+} // namespace
+
+Vec2 TopBar::measure(const LayoutConstraints &constraints) {
+    const float width =
+        constraints.max_width >= 0.0F ? constraints.max_width : 0.0F;
+    return clamp_size(Vec2{width, kHeight}, constraints);
+}
+
+void TopBar::arrange(Rect bounds) {
+    bounds_              = bounds;
+    const float center_y = bounds.y + (kHeight - kTopBarLogoSize) / 2.0F;
+
+    // Left group: logo tile, app title, status chip.
+    logo_rect_ = Rect{
+        bounds.x + kTopBarLeftPad,
+        center_y,
+        kTopBarLogoSize,
+        kTopBarLogoSize
+    };
+    title_rect_ = Rect{
+        logo_rect_.right() + kTopBarLogoGap,
+        bounds.y + (kHeight - kTopBarTitleHeight) / 2.0F,
+        kTopBarTitleWidth,
+        kTopBarTitleHeight
+    };
+    chip_rect_ = Rect{
+        title_rect_.right() + kTopBarTitleGap,
+        bounds.y + (kHeight - kTopBarChipHeight) / 2.0F,
+        kTopBarChipWidth,
+        kTopBarChipHeight
+    };
+    chip_icon_rect_ = Rect{
+        chip_rect_.x + kTopBarChipPadX,
+        chip_rect_.y + (kTopBarChipHeight - kTopBarChipIcon) / 2.0F,
+        kTopBarChipIcon,
+        kTopBarChipIcon
+    };
+    chip_text_rect_ = Rect{
+        chip_icon_rect_.right() + kTopBarChipGap,
+        chip_rect_.y,
+        chip_rect_.right() - kTopBarChipPadX - chip_icon_rect_.right() -
+            kTopBarChipGap,
+        kTopBarChipHeight
+    };
+
+    // Right group, laid out right-to-left: close, minimize, divider, lock,
+    // theme. The controls stay clear of the window's resize edges.
+    const float button_y = bounds.y + (kHeight - kTopBarButtonSize) / 2.0F;
+    const float close_x  = bounds.right() - kTopBarRightPad - kTopBarButtonSize;
+    const Rect
+        close_rect{close_x, button_y, kTopBarButtonSize, kTopBarButtonSize};
+    const float minimize_x = close_x - kTopBarButtonGap - kTopBarButtonSize;
+    const Rect minimize_rect{
+        minimize_x,
+        button_y,
+        kTopBarButtonSize,
+        kTopBarButtonSize
+    };
+    divider_rect_ = Rect{
+        minimize_x - kTopBarDividerGap - kTopBarDividerWidth,
+        bounds.y + (kHeight - kTopBarDividerHeight) / 2.0F,
+        kTopBarDividerWidth,
+        kTopBarDividerHeight
+    };
+    const float lock_x =
+        divider_rect_.x - kTopBarDividerGap - kTopBarButtonSize;
+    const Rect
+        lock_rect{lock_x, button_y, kTopBarButtonSize, kTopBarButtonSize};
+    const float theme_x = lock_x - kTopBarButtonGap - kTopBarButtonSize;
+    const Rect
+        theme_rect{theme_x, button_y, kTopBarButtonSize, kTopBarButtonSize};
+
+    control_rects_[0] = theme_rect;
+    control_rects_[1] = lock_rect;
+    control_rects_[2] = minimize_rect;
+    control_rects_[3] = close_rect;
+    if (theme_button_ != nullptr) {
+        theme_button_->arrange(theme_rect);
+    }
+    if (lock_button_ != nullptr) {
+        lock_button_->arrange(lock_rect);
+    }
+    if (minimize_button_ != nullptr) {
+        minimize_button_->arrange(minimize_rect);
+    }
+    if (close_button_ != nullptr) {
+        close_button_->arrange(close_rect);
+    }
+}
+
+void TopBar::draw(const DrawContext &context) const {
+    if (context.draw_list == nullptr) {
+        return;
+    }
+    DrawList &list = *context.draw_list;
+
+    // Strip surface and bottom hairline.
+    list.add_solid_rect(bounds_, theme_.surface);
+    list.add_solid_rect(
+        Rect{bounds_.x, bounds_.bottom() - 1.0F, bounds_.width, 1.0F},
+        theme_.outline_variant
+    );
+
+    // Logo tile and glyph.
+    list.add_solid_rect(logo_rect_, theme_.primary, kTopBarLogoRadius);
+    const float logo_icon = (kTopBarLogoSize - kTopBarLogoIcon) / 2.0F;
+    list.add_icon(
+        Rect{
+            logo_rect_.x + logo_icon,
+            logo_rect_.y + logo_icon,
+            kTopBarLogoIcon,
+            kTopBarLogoIcon
+        },
+        vars::MaterialId::kIconShieldLock,
+        theme_.on_primary
+    );
+
+    // App title.
+    if (title_length_ > 0) {
+        list.add_text(
+            title_rect_,
+            vars::TextStyleId::kHeadlineMd,
+            std::string_view(title_, title_length_),
+            theme_.on_surface,
+            TextAlign::Left
+        );
+    }
+
+    // Status chip: a hairline border faked by layering an outline-variant pill
+    // under the inset container-low fill (the renderer has no stroke
+    // primitive).
+    list.add_solid_rect(chip_rect_, theme_.outline_variant, kTopBarChipRadius);
+    list.add_solid_rect(
+        Rect{
+            chip_rect_.x + 1.0F,
+            chip_rect_.y + 1.0F,
+            chip_rect_.width - 2.0F,
+            chip_rect_.height - 2.0F
+        },
+        theme_.surface_container_low,
+        kTopBarChipRadius - 1.0F
+    );
+    list.add_icon(
+        chip_icon_rect_,
+        vars::MaterialId::kIconLock,
+        theme_.on_surface_variant
+    );
+    if (status_length_ > 0) {
+        list.add_text(
+            chip_text_rect_,
+            vars::TextStyleId::kLabelSm,
+            std::string_view(status_, status_length_),
+            theme_.on_surface_variant,
+            TextAlign::Left
+        );
+    }
+
+    // Divider before the window controls.
+    list.add_solid_rect(divider_rect_, theme_.outline_variant);
+
+    // Controls.
+    if (theme_button_ != nullptr) {
+        theme_button_->draw(context);
+    }
+    if (lock_button_ != nullptr) {
+        lock_button_->draw(context);
+    }
+    if (minimize_button_ != nullptr) {
+        minimize_button_->draw(context);
+    }
+    if (close_button_ != nullptr) {
+        close_button_->draw(context);
+    }
+}
+
+std::span<Widget *> TopBar::children_span() noexcept {
+    return {control_views_, 4};
+}
+
+void TopBar::set_app_title(std::string_view title) noexcept {
+    title_length_ = copy_top_bar_text(title_, sizeof(title_), title);
+}
+
+void TopBar::set_status_text(std::string_view text) noexcept {
+    status_length_ = copy_top_bar_text(status_, sizeof(status_), text);
+}
+
+void TopBar::configure_controls() {
+    theme_button_     = &controls_[0];
+    lock_button_      = &controls_[1];
+    minimize_button_  = &controls_[2];
+    close_button_     = &controls_[3];
+    control_views_[0] = theme_button_;
+    control_views_[1] = lock_button_;
+    control_views_[2] = minimize_button_;
+    control_views_[3] = close_button_;
+
+    // Icon buttons: transparent until hovered; the close control turns
+    // error-tinted on hover (prototype parity). Theme and lock join the tab
+    // order; the window controls stay pointer-only.
+    auto configure = [this](
+                         Button &button,
+                         vars::MaterialId icon,
+                         bool focusable,
+                         bool danger
+                     ) {
+        button.set_flag(InteractionFlag::Hoverable);
+        button.set_flag(InteractionFlag::Pressable);
+        button.set_flag(InteractionFlag::Focusable, focusable);
+        button.set_icon(icon);
+        button.set_preferred_size({kTopBarButtonSize, kTopBarButtonSize});
+
+        Skin normal;
+        normal.background    = Color{0, 0, 0, 0};
+        normal.foreground    = theme_.on_surface_variant;
+        normal.corner_radius = kTopBarButtonRadius;
+        button.skins().set(VisualState::Normal, normal);
+
+        Skin hovered;
+        if (danger) {
+            hovered.background = theme_.error_container;
+            hovered.foreground = theme_.on_error_container;
+        } else {
+            hovered.background = theme_.surface_container;
+            hovered.foreground = theme_.on_surface;
+        }
+        hovered.corner_radius = kTopBarButtonRadius;
+        button.skins().set(VisualState::Hovered, hovered);
+
+        Skin pressed = hovered;
+        if (!danger) {
+            pressed.background = theme_.surface_container_high;
+        }
+        button.skins().set(VisualState::Pressed, pressed);
+        button.skins().set(VisualState::Dragging, pressed);
+
+        Skin disabled;
+        disabled.background    = Color{0, 0, 0, 0};
+        disabled.foreground    = theme_.on_surface_variant;
+        disabled.corner_radius = kTopBarButtonRadius;
+        button.skins().set(VisualState::Disabled, disabled);
+    };
+    configure(*theme_button_, theme_icon_, true, false);
+    configure(*lock_button_, vars::MaterialId::kIconLock, true, false);
+    configure(*minimize_button_, vars::MaterialId::kIconMinimize, false, false);
+    configure(*close_button_, vars::MaterialId::kIconClose, false, true);
+}
+
+bool TopBar::is_control(Vec2 point) const noexcept {
+    for (const Rect &rect : control_rects_) {
+        if (rect.contains(point)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace aus::desktop::ui

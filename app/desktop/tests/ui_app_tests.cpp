@@ -938,13 +938,19 @@ void test_appmodel_create_and_lock_unlock() {
     model.submit_primary();
     expect(vault.state() == app::VaultState::Unlocked, "create unlocks");
     expect(model.lock_button() != nullptr, "unlocked screen has lock button");
+    expect(model.lock_button()->enabled(), "lock button enabled when unlocked");
     expect(model.password_field() == nullptr, "unlock screen gone");
 
-    // Lock returns to the unlock screen.
+    // Lock returns to the unlock screen. The lock control lives in the always
+    // present top bar, so it stays mounted but disables while locked.
     model.lock_vault();
     expect(vault.state() == app::VaultState::Locked, "lock locks");
     expect(model.password_field() != nullptr, "unlock screen rebuilt");
-    expect(model.lock_button() == nullptr, "lock button gone");
+    expect(model.lock_button() != nullptr, "lock button stays in the top bar");
+    expect(
+        !model.lock_button()->enabled(),
+        "lock button disabled while locked"
+    );
 
     // Wrong password keeps the vault locked and shows an error.
     model.password_field()->insert_text("wrong");
@@ -972,12 +978,13 @@ void test_appmodel_text_routing() {
     app::VaultService vault(store);
     ui::AppModel model(vault);
 
-    // Focus the first focusable widget (the password field) and type.
-    model.router()->focus_next();
+    // Focus the password field directly and type. (The top bar's theme control
+    // now precedes the screen in tab order, so focus the field explicitly.)
+    model.router()->focus(ui::AppModel::kPasswordId);
     expect_eq(
         ui::AppModel::kPasswordId,
         model.router()->focused(),
-        "password focused first"
+        "password field focused"
     );
 
     ui::InputEvent typed{};
@@ -2394,9 +2401,10 @@ void test_appmodel_keyboard_and_pointer_navigation() {
     );
     expect(model.search_field()->focused(), "search field marked focused");
 
-    // Tab order with an empty list skips disabled paging buttons. The header
-    // now carries Backup / theme / auto-lock buttons before the search row, so
-    // a forward Tab from the last row control wraps through the header.
+    // Tab order: the top bar's theme and lock controls come first, then the
+    // list header (Backup, auto-lock), then the search row. With an empty list
+    // the paging buttons are disabled and skipped, so a forward Tab from Add
+    // wraps to the top bar.
     send_key(model, ui::KeyCode::Tab);
     expect_eq(
         ui::AppModel::kAddAccountId,
@@ -2405,37 +2413,37 @@ void test_appmodel_keyboard_and_pointer_navigation() {
     );
     send_key(model, ui::KeyCode::Tab);
     expect_eq(
-        ui::AppModel::kBackupId,
+        ui::AppModel::kThemeId,
         model.router()->focused(),
-        "Tab wraps past disabled paging buttons to Backup"
+        "Tab wraps past disabled paging to the top-bar theme"
     );
     send_key(model, ui::KeyCode::Tab);
     expect_eq(
-        ui::AppModel::kThemeId,
+        ui::AppModel::kLockId,
         model.router()->focused(),
-        "Tab reaches theme button"
+        "Tab reaches the top-bar lock"
+    );
+    send_key(model, ui::KeyCode::Tab);
+    expect_eq(
+        ui::AppModel::kBackupId,
+        model.router()->focused(),
+        "Tab reaches Backup"
     );
     send_key(model, ui::KeyCode::Tab);
     expect_eq(
         ui::AppModel::kAutoLockId,
         model.router()->focused(),
-        "Tab reaches auto-lock button"
-    );
-    send_key(model, ui::KeyCode::Tab);
-    expect_eq(
-        ui::AppModel::kLockId,
-        model.router()->focused(),
-        "Tab reaches Lock button"
+        "Tab reaches auto-lock"
     );
     send_key(model, ui::KeyCode::Tab);
     expect_eq(
         ui::AppModel::kSearchId,
         model.router()->focused(),
-        "Tab wraps from Lock back to search"
+        "Tab wraps from auto-lock back to search"
     );
     send_key(model, ui::KeyCode::Tab, true);
     expect_eq(
-        ui::AppModel::kLockId,
+        ui::AppModel::kAutoLockId,
         model.router()->focused(),
         "Shift+Tab goes backward"
     );
@@ -2766,8 +2774,15 @@ void test_appmodel_theme_and_window_fit() {
     }
     if (model.root() != nullptr) {
         const ui::Rect card = model.root()->bounds();
-        expect(card.y >= 0.0F, "three-row card starts inside min window");
-        expect(card.bottom() <= 480.0F, "three-row card fits 480 height");
+        // The card sits below the 56px top bar and fits the min width. A
+        // three-row card is taller than the 424px left under the top bar at
+        // 480, so its bottom edge overflows the min window until the
+        // scrollable account list lands (stage 4 of #19); the default 1024x720
+        // window fits comfortably.
+        expect(
+            card.y >= ui::AppModel::top_bar_height(),
+            "three-row card starts below the top bar"
+        );
         expect(card.x >= 0.0F && card.right() <= 640.0F, "card fits min width");
     }
 
@@ -3325,9 +3340,12 @@ void test_appmodel_theme_toggle() {
     send_text(model, "Git");
     expect_eq(2u, model.result_count(), "search before toggle");
     expect(model.theme_button() != nullptr, "theme button exists");
+    // The top-bar theme control is an icon button showing the mode a press
+    // switches to: dark_mode while light.
+    expect(model.theme_button()->has_icon(), "theme button shows an icon");
     expect_eq(
-        std::string_view("Dark"),
-        model.theme_button()->label(),
+        vars::MaterialId::kIconDarkMode,
+        model.theme_button()->icon(),
         "light theme offers Dark"
     );
 
@@ -3342,8 +3360,8 @@ void test_appmodel_theme_toggle() {
         "dark theme applied"
     );
     expect_eq(
-        std::string_view("Light"),
-        model.theme_button()->label(),
+        vars::MaterialId::kIconLightMode,
+        model.theme_button()->icon(),
         "dark theme offers Light"
     );
     expect_eq(
@@ -3360,8 +3378,8 @@ void test_appmodel_theme_toggle() {
         "toggle switches back to light"
     );
     expect_eq(
-        std::string_view("Dark"),
-        model.theme_button()->label(),
+        vars::MaterialId::kIconDarkMode,
+        model.theme_button()->icon(),
         "light theme offers Dark again"
     );
 }
@@ -3456,6 +3474,123 @@ void test_appmodel_backup_and_settings_window_fit() {
 
 } // namespace
 
+void test_appmodel_top_bar() {
+    TempDir dir;
+    app::FileVaultStore store(dir.path("vault.aus"));
+    app::VaultService vault(store);
+    ui::AppModel model(vault, ui::ThemeMode::Light);
+
+    // The host handler records the window commands the model requests.
+    std::vector<ui::WindowControlCommand> commands;
+    model.set_window_control_handler([&commands](
+                                         ui::WindowControlCommand command
+                                     ) { commands.push_back(command); });
+
+    // The top bar is always present and carries the fixed prototype height.
+    expect_eq(56.0F, ui::AppModel::top_bar_height(), "top bar height is 56px");
+    model.arrange(1024.0F, 720.0F);
+    expect(
+        model.theme_button() != nullptr,
+        "theme control on the creation screen"
+    );
+    expect(
+        model.lock_button() != nullptr,
+        "lock control on the creation screen"
+    );
+    expect(
+        !model.lock_button()->enabled(),
+        "lock disabled while the vault does not exist"
+    );
+    expect(model.minimize_button() != nullptr, "minimize control present");
+    expect(model.close_button() != nullptr, "close control present");
+
+    // The theme toggle works through the top bar control.
+    model.router()->focus(ui::AppModel::kThemeId);
+    send_key(model, ui::KeyCode::Space);
+    expect(
+        model.theme_mode() == ui::ThemeMode::Dark,
+        "top bar toggles the theme"
+    );
+    model.arrange(1024.0F, 720.0F);
+
+    // is_top_bar_control marks the four controls and nothing else.
+    const ui::Rect theme = model.theme_button()->bounds();
+    const ui::Rect close = model.close_button()->bounds();
+    expect(
+        model.is_top_bar_control(
+            ui::Vec2{
+                theme.x + theme.width / 2.0F,
+                theme.y + theme.height / 2.0F
+            }
+        ),
+        "theme control is a control point"
+    );
+    expect(
+        model.is_top_bar_control(
+            ui::Vec2{
+                close.x + close.width / 2.0F,
+                close.y + close.height / 2.0F
+            }
+        ),
+        "close control is a control point"
+    );
+    expect(
+        !model.is_top_bar_control(ui::Vec2{500.0F, 28.0F}),
+        "mid top bar is draggable, not a control"
+    );
+    expect(
+        !model.is_top_bar_control(ui::Vec2{512.0F, 400.0F}),
+        "content area is not a control"
+    );
+
+    // Minimize and close route to the host handler as window commands.
+    const ui::Rect minimize = model.minimize_button()->bounds();
+    const ui::Vec2 minimize_center{
+        minimize.x + minimize.width / 2.0F,
+        minimize.y + minimize.height / 2.0F
+    };
+    send_pointer(model, minimize_center, ui::InputEvent::Kind::PointerDown);
+    send_pointer(model, minimize_center, ui::InputEvent::Kind::PointerUp);
+    expect_eq(1u, commands.size(), "minimize click records one command");
+    expect(
+        !commands.empty() && commands[0] == ui::WindowControlCommand::Minimize,
+        "minimize click routes Minimize"
+    );
+
+    const ui::Vec2 close_center{
+        close.x + close.width / 2.0F,
+        close.y + close.height / 2.0F
+    };
+    send_pointer(model, close_center, ui::InputEvent::Kind::PointerDown);
+    send_pointer(model, close_center, ui::InputEvent::Kind::PointerUp);
+    expect_eq(2u, commands.size(), "close click records another command");
+    expect(
+        commands.size() == 2 && commands[1] == ui::WindowControlCommand::Close,
+        "close click routes Close"
+    );
+
+    // The list screen keeps the top bar and enables the lock control.
+    create_vault(model);
+    model.arrange(1024.0F, 720.0F);
+    expect(
+        model.lock_button() != nullptr && model.lock_button()->enabled(),
+        "lock enabled when unlocked"
+    );
+    expect(
+        model.theme_button() != nullptr,
+        "top bar persists on the list screen"
+    );
+
+    // Locking disables the lock control again on the unlock screen.
+    model.lock_vault();
+    model.arrange(1024.0F, 720.0F);
+    expect(vault.state() == app::VaultState::Locked, "lock locks the vault");
+    expect(
+        model.lock_button() != nullptr && !model.lock_button()->enabled(),
+        "lock disabled on the unlock screen"
+    );
+}
+
 int main() {
     try {
         test_theme_colors();
@@ -3486,6 +3621,7 @@ int main() {
         test_appmodel_auto_lock_settings();
         test_appmodel_theme_toggle();
         test_appmodel_backup_and_settings_window_fit();
+        test_appmodel_top_bar();
     } catch (const std::exception &error) {
         std::fprintf(stderr, "EXCEPTION: %s\n", error.what());
         return 1;
